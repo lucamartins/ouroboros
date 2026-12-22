@@ -84,6 +84,25 @@
       "description": "An in-session review reads the whole conversation again, on your session's model. Above this context size it is skipped and that stretch is left to the end-of-session review, which reads a digest with a small model. 0 = no limit.",
       "default": 150000,
       "min": 0
+    },
+    "fork_review": {
+      "type": "boolean",
+      "title": "Background copy review (prototype)",
+      "description": "Instead of the in-session review, a read-only copy of the session, on the same model and with the whole conversation, reviews it in the background while you work. Costs about US$ 0.35 per review on a large Opus session (inside the monthly budget).",
+      "default": false
+    },
+    "fork_review_every_tools": {
+      "type": "number",
+      "title": "Tool calls between background copy reviews",
+      "description": "A background copy review runs after this many tool calls, or after \"Turns between reviews\", whichever comes first.",
+      "default": 100,
+      "min": 1
+    },
+    "skill_reminders": {
+      "type": "boolean",
+      "title": "Skill reminders (prototype)",
+      "description": "Tells Claude to load the skills that cover its task, and reminds it once per session when it edits a file whose skill is not loaded. Skills are matched by their `paths` frontmatter and by skillPaths in ~/.ouroboros/config.json.",
+      "default": false
     }
   }
 }

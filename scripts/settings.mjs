@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS = {
   },
   archiveAfterDaysUnused: 60,
   excludeProjects: [],
+  // Which skill owns which files: [{ match: "<glob of absolute paths>", skill: "<name>" }].
+  skillPaths: [],
   // Projects (globs) where Ouroboros only measures: the control group of the correction rate.
   controlProjects: [],
 };

@@ -724,7 +724,7 @@ export function createApi(db) {
       // end of session: tails only). Shown apart, never mixed into the rate.
       const other = db.prepare(`
         SELECT COALESCE(SUM(turns_reviewed), 0) turns, COALESCE(SUM(corrections), 0) corrections
-        FROM reviews WHERE status = 'ok' AND instrument IS NULL AND mode IN ('inloop', 'background') AND turns_reviewed > 0`).get();
+        FROM reviews WHERE status = 'ok' AND instrument IS NULL AND mode IN ('inloop', 'fork', 'background') AND turns_reviewed > 0`).get();
       const phase = (p) => {
         const r = split.find((x) => x.phase === p) || { sessions: 0, turns: 0, corrections: 0 };
         return { ...r, rate: r.turns ? (r.corrections / r.turns) * 100 : null };

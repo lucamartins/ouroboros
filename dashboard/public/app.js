@@ -1805,7 +1805,7 @@ const ACTIVITY_LISTS = {
     note: 'In-session reviews run inside your session and use your plan; the others are isolated Haiku calls billed per use.',
     columns: [
       { label: 'When', sort: 'date', render: (r) => fmt.datetime(r.ts) },
-      { label: 'Kind', render: (r) => cellMain(r.mode === 'inloop' ? 'In-session' : r.mode === 'background' ? 'End of session' : r.mode === 'corrections' ? 'Correction count' : r.mode === 'maintenance' ? 'Maintenance' : r.mode, r.trigger) },
+      { label: 'Kind', render: (r) => cellMain(r.mode === 'inloop' ? 'In-session' : r.mode === 'fork' ? 'Background copy' : r.mode === 'background' ? 'End of session' : r.mode === 'corrections' ? 'Correction count' : r.mode === 'maintenance' ? 'Maintenance' : r.mode, r.trigger) },
       { label: 'Project', render: (r) => projectName(r) },
       { label: 'Status', render: (r) => h('span', { title: r.detail || '' }, reviewState(r.status)) },
       { label: 'Turns', num: true, render: (r) => fmt.int(r.turns_reviewed) },
