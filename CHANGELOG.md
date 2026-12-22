@@ -2,6 +2,13 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.27.0 — 2026-12-21
+
+Two prototypes, both off by default (DESIGN.md §6.6).
+
+- `fork_review`: a read-only copy of your session, on the same model and with the conversation in its context, reviews it in the background while you work, instead of the in-session review. It runs every `fork_review_every_tools` tool calls (100) or `review_every_turns` turns, opens the skills and files it wants to correct, and proposes changes that go through the usual checks, your autonomy setting and undo. It counts in the monthly budget: US$ 0.23 to 0.40 per review measured on large Opus sessions with a warm prompt cache, several times more without it. The end-of-session review stays: after a compaction the copy no longer sees the whole session.
+- `skill_reminders`: tells Claude to load the skills that cover its task, and reminds it once when it edits a file whose skill is not loaded. It never blocks. Say which skill owns which files with `skillPaths` in `~/.ouroboros/config.json`, or with `paths` in the skill.
+
 ## 0.26.0 — 2026-11-23
 
 - New autonomy setting `full`: Ouroboros approves nothing on your behalf. Corrections, changes to your CLAUDE.md files, rule files and skills, and new skills from the end-of-session review are written right away, through the same checks, and each can be undone (`/ouroboros:undo` or the dashboard). A conflict you settle as a new rule is written without a second approval. Learnings the end-of-session review cannot tie to something you said are written too: in `full` nothing guards against instructions hidden in tool output (a web page, a file) beyond the secret filter and undo. Still waiting for you in `full`: conflicts, backfilled learnings (unless you run the backfill with `--autonomy full`), and learnings whose owner file could not be told apart. Changes already waiting when you switch stay in the inbox. `auto` remains the default and is unchanged.
