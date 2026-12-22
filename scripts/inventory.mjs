@@ -310,6 +310,7 @@ export function listSkills(cwds = []) {
         description,
         descriptionChars: description.length,
         userOnly: String(data['disable-model-invocation']) === 'true',
+        paths: data.paths ?? null,
         origin: data.metadata?.origin || null,
         chars: text.length,
         mtime: safeStat(file)?.mtimeMs ?? null,

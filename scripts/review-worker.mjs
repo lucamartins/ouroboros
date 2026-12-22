@@ -209,7 +209,7 @@ ${digest}
 </digest>`;
 }
 
-function claudeCommand() {
+export function claudeCommand() {
   try {
     const custom = JSON.parse(process.env.OUROBOROS_CLAUDE_CMD || 'null');
     if (Array.isArray(custom) && custom.length) return custom;
@@ -238,7 +238,7 @@ export function resolveClaude({ platform = process.platform, pathEnv = process.e
  * Environment of the reviewer call. The eval tool points CLAUDE_CONFIG_DIR at a fake
  * home for the knowledge files but keeps the real one (its login) for the model call.
  */
-function reviewerEnv() {
+export function reviewerEnv() {
   const env = { ...process.env, OUROBOROS_REVIEWER: '1' };
   const real = process.env.OUROBOROS_REVIEWER_CONFIG_DIR;
   if (real !== undefined) {
@@ -418,7 +418,7 @@ export function recordedAutonomy(anchored, autonomy) {
   return anchored || autonomy === 'full' ? autonomy : 'queue';
 }
 
-async function applyLearnings(db, session, reviewId, items, opts, { notify = true, userTurns = [] } = {}) {
+export async function applyLearnings(db, session, reviewId, items, opts, { notify = true, userTurns = [] } = {}) {
   const ts = Date.now();
   const insert = db.prepare(`
     INSERT INTO candidates (review_id, session_id, project, kind, scope, memory_type, title, summary, evidence, confidence, repeats, outcome, payload, cwd, quotes, ts)
@@ -540,7 +540,7 @@ export async function reviewSession(db, sessionId, trigger, overrides = {}) {
   const parts = digest.chunks;
   // What the tail does not show by itself: what earlier reviews of this session did and
   // left open, and the failures the session worked through since the last one.
-  const lastReview = learnBackfill ? 0 : db.prepare("SELECT MAX(ts) t FROM reviews WHERE session_id = ? AND status = 'ok' AND mode IN ('inloop', 'background', 'measure')").get(sessionId).t || 0;
+  const lastReview = learnBackfill ? 0 : db.prepare("SELECT MAX(ts) t FROM reviews WHERE session_id = ? AND status = 'ok' AND mode IN ('inloop', 'background', 'measure', 'fork')").get(sessionId).t || 0;
   const recoveries = learnBackfill ? [] : significantRecoveries(db.prepare("SELECT target, payload FROM events WHERE session_id = ? AND kind = 'recovery' AND ts > ? ORDER BY id DESC LIMIT 30").all(sessionId, lastReview), opts.earlyReviewFailures).slice(0, 8);
   const state = mode === 'background' && !learnBackfill ? sessionStateText(db, sessionId) : '';
   const signals = recoveries.map((r) => {

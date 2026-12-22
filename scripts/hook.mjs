@@ -10,6 +10,7 @@ import { autoMemoryStatus, classifyPath, dataDir, memoryDirFor, normalize, proje
 import { rekeyProjects, retireProfile } from './migrate.mjs';
 import { RUBRIC_SHORT } from './rubric.mjs';
 import { sessionStateText } from './session-state.mjs';
+import { reminderText, skillsFor, skillsSeen } from './skill-use.mjs';
 import { globMatch, loadSettings } from './settings.mjs';
 import { contextTokens, countLines, inheritedLines, isHumanPrompt, readTranscript, usageSince } from './transcript.mjs';
 
@@ -108,6 +109,9 @@ export const PROTOCOL = `Ouroboros (self-learning) is active. Without being aske
 - when the user explicitly asks you to remember something, save it right away;
 - create or patch a skill when you worked out a reusable multi-step workflow, found the working path after errors, or the user corrected your approach.
 ${RUBRIC_SHORT} No secrets. After saving, tell the user in one line: "📝 learned: …".`;
+
+/** Added to the protocol with `skill_reminders`: what is saved helps only when it is read. */
+export const USE_PROTOCOL = `Use what was learned: before you start a task or change a kind of file, load every skill that covers it, even if you think you know how to do it. If a skill you used is wrong or misses a step, patch it through \`ouroboros:learn\` before you finish.`;
 
 /** Projects listed in ~/.ouroboros/config.json `excludeProjects` are left alone entirely. */
 export function isExcluded(cwd) {
@@ -351,6 +355,7 @@ export function sessionContext(learnedSinceLastSession = '', memories = null) {
   return [
     '<ouroboros>',
     PROTOCOL,
+    options().skillReminders ? USE_PROTOCOL : '',
     lang === 'auto' ? '' : `Write learnings in ${lang === 'pt-BR' ? 'Brazilian Portuguese' : 'English'}.`,
     learnedSinceLastSession ? `\nLearned by the end-of-session review since the last session (already saved):\n${learnedSinceLastSession}` : '',
     memories?.lines.length
@@ -388,14 +393,31 @@ export function learnedMemoryIndex(db, cwd) {
   return { dir, lines, more: mine.length - lines.length };
 }
 
-export function spawnWorker(args, env = process.env) {
-  const child = spawn(process.execPath, ['--no-warnings', path.join(here, 'review-worker.mjs'), ...args], {
+export function spawnWorker(args, env = process.env, script = 'review-worker.mjs') {
+  const child = spawn(process.execPath, ['--no-warnings', path.join(here, script), ...args], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
     env,
   });
   child.unref();
+}
+
+/** A fork that has not reported back after this long is taken as dead. */
+const FORK_RUNNING_MS = 11 * 60 * 1000;
+
+/**
+ * Why a fork review is due at this stop ('periodic', 'tools') or null. Tool calls count
+ * as well as user turns: a long stretch of autonomous work teaches as much as a talk.
+ * One fork per session at a time.
+ */
+export function forkReviewDue(db, s, opts, now) {
+  const last = db.prepare("SELECT ts, payload FROM events WHERE session_id = ? AND kind = 'fork_requested' ORDER BY id DESC LIMIT 1").get(s.id);
+  if (last && now - last.ts < FORK_RUNNING_MS && !db.prepare("SELECT 1 FROM reviews WHERE session_id = ? AND mode = 'fork' AND ts >= ?").get(s.id, last.ts)) return null;
+  let toolsBefore = 0;
+  try { toolsBefore = JSON.parse(last?.payload || '{}').tool_calls || 0; } catch { /* count from the start */ }
+  if (s.tool_calls - toolsBefore >= opts.forkReviewEveryTools) return 'tools';
+  return s.turns - s.turns_at_last_review >= opts.reviewEveryTurns ? 'periodic' : null;
 }
 
 /**
@@ -548,6 +570,19 @@ const handlers = {
     }
   },
 
+  PreToolUse(db, input, now) {
+    const file = input.tool_input?.file_path || input.tool_input?.notebook_path;
+    if (!file || !options().skillReminders || !options().learning || isControl(input.cwd)) return;
+    const owners = skillsFor(path.resolve(input.cwd || '.', file), input.cwd);
+    if (!owners.length) return;
+    const seen = skillsSeen(db, input.session_id, input.agent_id || null);
+    const missing = owners.filter((n) => !seen.has(n));
+    if (!missing.length) return;
+    ensureSession(db, input, now);
+    for (const n of missing) addEvent(db, input, now, 'skill_reminded', n, { file });
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: reminderText(missing) } }));
+  },
+
   PostToolUse(db, input, now) {
     ensureSession(db, input, now);
     db.prepare('UPDATE sessions SET tool_calls = tool_calls + 1, turn_tool_calls = turn_tool_calls + 1 WHERE id = ?')
@@ -627,7 +662,20 @@ const handlers = {
       return;
     }
 
-    // 2. Decide whether to ask for a periodic review now.
+    // 2. With `fork_review`, a background copy of the session reviews it instead: the
+    // session goes on, whatever its size (the fork reads it from the prompt cache).
+    if (opts.forkReview) {
+      if (!opts.learning || input.stop_hook_active || input.agent_id || s.control) return;
+      if (Array.isArray(input.background_tasks) && input.background_tasks.length) return;
+      const due = forkReviewDue(db, s, opts, now);
+      if (!due) return;
+      db.prepare('UPDATE sessions SET turns_at_last_review = turns WHERE id = ?').run(input.session_id);
+      addEvent(db, input, now, 'fork_requested', due, { tool_calls: s.tool_calls, turns: s.turns });
+      spawnWorker(['--session', input.session_id, '--trigger', due], process.env, 'fork-review.mjs');
+      return;
+    }
+
+    // 3. Decide whether to ask for a periodic review now.
     if (!opts.learning || !opts.inloopReview || input.stop_hook_active || input.agent_id || s.control) return;
     // Background agents or commands are still running: Claude stopped only to wait for
     // them, in the middle of the work. The review waits for a stop that ends something.

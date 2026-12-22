@@ -2,7 +2,7 @@
 
 > A Claude Code plugin that learns from your sessions on its own: it saves memories and creates/refines skills without being asked, in the spirit of Nous Research's Hermes Agent, and shows on a local dashboard what it learned, how much that is being used and what it costs.
 
-Status: v0.26.0 — every phase implemented (§13), plus the learning evaluation (§7.2), the v0.8 mechanism review (§7.4), the inbox reviewed in the conversation (§9.3), a dashboard that scales (§9.1: server-side paging and filters, the inbox grouped by project and file, page state in the URL, one project filter), a knowledge graph (§9.4, read-only, drawn with a vendored D3 subset since v0.13) and a session learning state shared by every review of a session (§6.5, v0.15) and one order of destinations for every path, with a home for preferences that matter for one topic or one kind of file (§7.5, v0.16), one instrument for the correction rate (§9.2, v0.17) and one project per repository in every table (§9.1, v0.18), a second mechanism review whose findings were each reproduced before being fixed (§7.6, v0.23), a control group for the correction rate (§9.2, v0.24), and a third mechanism review (§7.7, v0.25) whose findings were each reproduced before being fixed, among them the instrument itself: compaction summaries, forks and control sessions no longer enter the rate, and the Overview states its verdict with an interval and a usable baseline, and an autonomy setting that asks for nothing (`full`, §7.2, v0.26). Next: read that rate on real use, against the control (§7.4), before adding mechanisms; the instrument no longer counts compaction summaries, forks or control sessions wrongly, and its verdict says how wide the doubt is. Design decisions are summarized in [§12](#12-decisions).
+Status: v0.27.0 — every phase implemented (§13), plus the learning evaluation (§7.2), the v0.8 mechanism review (§7.4), the inbox reviewed in the conversation (§9.3), a dashboard that scales (§9.1: server-side paging and filters, the inbox grouped by project and file, page state in the URL, one project filter), a knowledge graph (§9.4, read-only, drawn with a vendored D3 subset since v0.13) and a session learning state shared by every review of a session (§6.5, v0.15) and one order of destinations for every path, with a home for preferences that matter for one topic or one kind of file (§7.5, v0.16), one instrument for the correction rate (§9.2, v0.17) and one project per repository in every table (§9.1, v0.18), a second mechanism review whose findings were each reproduced before being fixed (§7.6, v0.23), a control group for the correction rate (§9.2, v0.24), and a third mechanism review (§7.7, v0.25) whose findings were each reproduced before being fixed, among them the instrument itself: compaction summaries, forks and control sessions no longer enter the rate, and the Overview states its verdict with an interval and a usable baseline, and an autonomy setting that asks for nothing (`full`, §7.2, v0.26). Next: read that rate on real use, against the control (§7.4), before adding mechanisms; the instrument no longer counts compaction summaries, forks or control sessions wrongly, and its verdict says how wide the doubt is. Design decisions are summarized in [§12](#12-decisions).
 
 ---
 
@@ -151,6 +151,9 @@ No `bin/` folder (it blocks installation through claude.ai/Cowork). Every file i
 | `judge_model` | string | `haiku` | Model of the learning evaluation (screen and editor, §7.2); follows `reviewer_model` when unset |
 | `monthly_budget_usd` | number | `5` | Cap on every model call Ouroboros makes on its own (reviewer, evaluation, correction count), checked before each call; when reached, the work waits: proposals stay in the evaluation queue and a session's review is finished once there is budget again (`queue_state = 'waiting'`, §6.3). In-session reviews are not model calls Ouroboros makes: they run inside the user's session and are limited by the next option |
 | `inloop_review_max_context` | number | `150000` | Context size, in tokens, above which an in-session review is not asked for (§6.2); `0` = no limit |
+| `fork_review` | boolean | `false` | Prototype: a background copy of the session replaces the in-session review (§6.6) |
+| `fork_review_every_tools` | number | `100` | Tool calls between background copy reviews; `review_every_turns` also triggers one |
+| `skill_reminders` | boolean | `false` | Prototype: tell Claude to load the skills that cover its task, and remind it at the first edit without one (§6.6) |
 
 ### 4.2 `~/.ouroboros/config.json`
 
@@ -270,6 +273,19 @@ How each review uses it:
 - **End-of-session review (B)**: the prompt carries the state; an item may set `"refines"` to a ref. A refinement the screen keeps goes to the editor of that file (§7.2), which folds it in, instead of becoming a second memory.
 
 Kept on purpose: the cursor and the exactly-once rule (state, not re-reading, is what connects segments), and both triggers.
+
+### 6.6 Background copy review and skill reminders (prototype, off by default)
+
+**Why.** Compared with Hermes Agent, two mechanisms were missing. Hermes reviews with a fork of the whole agent (same model, full conversation, able to open its skills); Ouroboros has an in-session review that is skipped in large sessions, or a small model reading a digest that leaves tool results out and shows skills by name only. And Hermes tells the agent to load any skill that may apply; the Ouroboros protocol only spoke about saving, so rules were saved and then not loaded.
+
+**Background copy** (`fork_review`, `scripts/fork-review.mjs`). At a Stop, after `fork_review_every_tools` tool calls or `review_every_turns` turns, the hook starts a detached worker that runs `claude -p --resume <id> --fork-session` with the session's model and effort. It replaces the in-session review; the end-of-session review still reads whatever is after the cursor.
+
+- **Cost.** The copy repeats the session's prefix, so most of it comes from the prompt cache (measured: 87-95% of the first request for a fork of an interactive session; US$ 0.33 and 25 s on a 237k-token Opus session). The tool list is part of the prefix, so tools are refused by permission, never removed with `--tools`. On a session that had ended, `total_cost_usd` includes what the session had spent; `forkUsage` takes it out. The cost counts in `monthly_budget_usd`.
+- **Read-only.** `--safe-mode` (no hooks, plugins or MCP servers), `--setting-sources ""` (no allow rule of the user's), `dontAsk` and only Read, Grep and Glob allowed: a copy that tried to go on with the task could not. It answers with JSON and the worker writes through the curator, so the secret filter, the approval rules, the ledger and undo apply.
+- **Trust.** Each item quotes the user. Code looks the quote up in the turns the user typed; an item without one follows the rule for items that cite no user turn (§6.3).
+- **Limits.** After a compaction the copy sees only the summary of what came before, so it has to run during the session; on an old session it misses what the digest review finds. Run cold (cache expired), it costs several times more.
+
+**Skill reminders** (`skill_reminders`, `scripts/skill-use.mjs`). The protocol gains a line about loading skills before working. A PreToolUse hook on file edits adds a reminder, once per skill and per context (a subagent has its own), when a skill that owns the file was not loaded. It never blocks. Owners come from `skillPaths` in `~/.ouroboros/config.json` (`[{ "match": "<glob>", "skill": "<name>" }]`) and from the `paths` frontmatter of installed skills.
 
 ## 7. Curation and write policy
 

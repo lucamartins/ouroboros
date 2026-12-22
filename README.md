@@ -127,6 +127,9 @@ Set when enabling the plugin, or later in `/config`:
 | `judge_model` | `haiku` | Model of the knowledge check (screen and editor); `sonnet` costs about 15 times more and scored the same on the evaluation suite |
 | `monthly_budget_usd` | `5` | Every model call Ouroboros makes on its own (end-of-session reviews, knowledge check, correction count) stops once this is spent; a review it could not afford is finished when there is budget again. In-session reviews are not part of it (next row) |
 | `inloop_review_max_context` | `150000` | An in-session review reads the whole conversation again on your session's model. Above this context size (tokens) it is skipped and left to the end-of-session review; `0` = no limit |
+| `fork_review` | `false` | Prototype. Instead of the in-session review, a read-only copy of the session (same model, whole conversation) reviews it in the background while you work. About US$ 0.35 per review on a large Opus session, inside the monthly budget |
+| `fork_review_every_tools` | `100` | Tool calls between background copy reviews (or `review_every_turns`, whichever comes first) |
+| `skill_reminders` | `false` | Prototype. Tells Claude to load the skills that cover its task and reminds it once when it edits a file whose skill is not loaded (`paths` in the skill, or `skillPaths` in `~/.ouroboros/config.json`) |
 | `early_review_failures` | `2` | A turn where the same command failed this many times and then worked, because it was changed or something else was run in between, triggers an in-session review right away (at most one every 5 turns) |
 
 ## Cost and privacy

@@ -16,6 +16,9 @@ const DEFAULTS = {
   judge_model: 'haiku',
   monthly_budget_usd: 5,
   inloop_review_max_context: 150000,
+  fork_review: false,
+  fork_review_every_tools: 100,
+  skill_reminders: false,
 };
 
 function envRaw(key) {
@@ -85,6 +88,10 @@ function parse(raw) {
     monthlyBudgetUsd: asNumber(raw('monthly_budget_usd'), DEFAULTS.monthly_budget_usd),
     // In-session reviews are skipped above this context size (tokens); 0 = no limit.
     inloopReviewMaxContext: Math.max(0, asNumber(raw('inloop_review_max_context'), DEFAULTS.inloop_review_max_context)),
+    // Prototype: a background fork of the session replaces the in-session review.
+    forkReview: asBool(raw('fork_review'), DEFAULTS.fork_review),
+    forkReviewEveryTools: Math.max(1, asNumber(raw('fork_review_every_tools'), DEFAULTS.fork_review_every_tools)),
+    skillReminders: asBool(raw('skill_reminders'), DEFAULTS.skill_reminders),
   };
 }
 
