@@ -5,25 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ouroboros</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <a class="skip" href="#view">Skip to content</a>
   <header class="top">
     <div class="top-inner">
-      <a class="brand" href="#inbox" aria-label="Ouroboros home">
-        <img src="icon.svg" alt="" width="22" height="22">
+      <a class="brand" href="#overview" aria-label="Ouroboros home">
+        <img src="icon.svg" alt="" width="24" height="24">
         <span class="brand-name">Ouroboros</span>
-        <span class="brand-meta" id="status"></span>
       </a>
       <nav class="tabs" aria-label="Sections">
+        <a href="#overview" data-tab="overview">Home</a>
         <a href="#inbox" data-tab="inbox">Inbox <span class="count" id="inbox-count" hidden></span></a>
-        <a href="#overview" data-tab="overview">Overview</a>
+        <a href="#learned" data-tab="learned">Learned</a>
         <a href="#knowledge" data-tab="knowledge">Knowledge</a>
         <a href="#activity" data-tab="activity">Activity</a>
         <a href="#system" data-tab="system">System</a>
       </nav>
       <div class="top-actions">
+        <span class="brand-meta" id="status"></span>
         <label class="range" id="range-wrap" hidden>
           <span class="sr-only">Period</span>
           <select id="range">
