@@ -6,8 +6,9 @@
 //   node review-worker.mjs --session <id> [--trigger session_end|orphan]
 //   node review-worker.mjs --backfill [--learn] [--limit 20] [--days 30] [--dry-run]
 //   node review-worker.mjs --repeats [--days 60] [--limit 100] [--dry-run]
+//   node review-worker.mjs --set-review [<project id>] [--dry-run]
 //   node review-worker.mjs --drain | --triage-queue | --maintain [--force]
-//   (both accept --data <dir>)
+//   (all accept --data <dir>)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -249,51 +250,65 @@ export function reviewerEnv() {
   return env;
 }
 
-/** One isolated, tool-less, hook-less model call with structured output. */
-export function runModel({ prompt, schema, model }) {
+/** Run `claude` with `prompt` on stdin and return the JSON it prints. `name` is who failed, in the error. */
+export function callClaude({ args, prompt, cwd, timeoutMs, name }) {
   const [cmd, ...pre] = claudeCommand();
-  const args = [
-    ...pre,
-    '-p',
-    '--safe-mode',
-    '--model', model,
-    '--output-format', 'json',
-    '--tools', '',
-    '--no-session-persistence',
-    '--max-budget-usd', String(PER_CALL_BUDGET_USD),
-    '--system-prompt', SYSTEM_PROMPT,
-    '--json-schema', JSON.stringify(schema),
-  ];
-  const cwd = path.join(dataDir(), 'reviewer');
-  fs.mkdirSync(cwd, { recursive: true });
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      cwd,
-      windowsHide: true,
-      env: reviewerEnv(),
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const child = spawn(cmd, [...pre, ...args], { cwd, windowsHide: true, env: reviewerEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
-    const timer = setTimeout(() => child.kill(), CALL_TIMEOUT_MS);
+    const timer = setTimeout(() => child.kill(), timeoutMs);
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => {
       clearTimeout(timer);
-      let parsed;
-      try { parsed = JSON.parse(out); } catch {
-        return reject(new Error(`reviewer exited ${code}: ${(err || out).slice(0, 500)}`));
-      }
-      if (parsed.is_error || !parsed.structured_output) {
-        const e = new Error(`reviewer error: ${String(parsed.result || parsed.subtype || 'no structured output').slice(0, 500)}`);
-        e.result = parsed;
-        return reject(e);
-      }
-      resolve(parsed);
+      try { resolve(JSON.parse(out)); } catch { reject(new Error(`${name} exited ${code}: ${(err || out).slice(0, 500)}`)); }
     });
+    // A process that is gone before it read the prompt is reported by `close`, not by this.
+    child.stdin.on('error', () => {});
     child.stdin.end(prompt);
   });
+}
+
+/** One isolated, tool-less, hook-less model call with structured output. */
+export async function runModel({ prompt, schema, model }) {
+  const cwd = path.join(dataDir(), 'reviewer');
+  fs.mkdirSync(cwd, { recursive: true });
+  const parsed = await callClaude({
+    prompt, cwd, timeoutMs: CALL_TIMEOUT_MS, name: 'reviewer',
+    args: [
+      '-p',
+      '--safe-mode',
+      '--model', model,
+      '--output-format', 'json',
+      '--tools', '',
+      '--no-session-persistence',
+      '--max-budget-usd', String(PER_CALL_BUDGET_USD),
+      '--system-prompt', SYSTEM_PROMPT,
+      '--json-schema', JSON.stringify(schema),
+    ],
+  });
+  if (parsed.is_error || !parsed.structured_output) {
+    const e = new Error(`reviewer error: ${String(parsed.result || parsed.subtype || 'no structured output').slice(0, 500)}`);
+    e.result = parsed;
+    throw e;
+  }
+  return parsed;
+}
+
+/** The JSON that ends a free-text answer, when it holds a list under `key`; else null. */
+export function jsonAnswer(text, key) {
+  const s = String(text || '');
+  const blocks = [...s.matchAll(/```json\s*\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+  for (const candidate of [blocks.at(-1), s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)]) {
+    if (!candidate) continue;
+    try {
+      const o = JSON.parse(candidate);
+      if (Array.isArray(o?.[key])) return o;
+    } catch { /* try the next form */ }
+  }
+  return null;
 }
 
 export function usageOf(result) {
@@ -776,6 +791,9 @@ async function main() {
     } else if (args.map) {
       const { refreshMap } = await import('./maintenance.mjs');
       console.log(JSON.stringify(await refreshMap(db, { rebuild: !!args.rebuild })));
+    } else if (args['set-review']) {
+      const { refreshSet } = await import('./maintenance.mjs');
+      console.log(JSON.stringify(await refreshSet(db, { region: args['set-review'] === true ? null : args['set-review'], dryRun: !!args['dry-run'] }), null, 2));
     }
   } catch (err) {
     logError(db, 'review-worker', err);

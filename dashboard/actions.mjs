@@ -3,7 +3,7 @@
 import { confirm, forget, pin, undo } from '../scripts/curator.mjs';
 import { spawnWorker } from '../scripts/hook.mjs';
 import { dataDir } from '../scripts/paths.mjs';
-import { mapRunning } from '../scripts/maintenance.mjs';
+import { mapRunning, setRunning } from '../scripts/maintenance.mjs';
 import * as inbox from '../scripts/inbox.mjs';
 import { GENERAL, setPlace } from '../scripts/map.mjs';
 
@@ -60,6 +60,7 @@ export async function runAction(db, action, id, api) {
       const after = db.prepare('SELECT outcome FROM candidates WHERE id = ?').get(Number(cid));
       return { status: after.outcome === 'queued' ? 'composed' : after.outcome, title: r.title };
     }
+    case 'finding_done': return inbox.dismiss(db, `fd:${Number(id)}`, { done: true });
     case 'dismiss': return inbox.dismiss(db, `sg:${Number(id)}`);
     case 'undo': return undo(db, { id });
     case 'undo_batch': return /^[0-9a-f]{6,32}$/.test(String(id)) ? undo(db, { batch: String(id) }) : { status: 'not_found' };
@@ -108,6 +109,12 @@ export async function runAction(db, action, id, api) {
     case 'map_update':
       if (mapRunning(db)) return { status: 'running' };
       spawnWorker(['--map', ...(id === 'rebuild' ? ['--rebuild'] : []), '--data', dataDir()]);
+      return { status: 'started' };
+    // The whole-set review of one project, now (§6.8), in a process of its own.
+    case 'set_review':
+      if (setRunning(db)) return { status: 'running' };
+      if (typeof id !== 'string' || !api.knowledge().regions.some((r) => r.id === id)) return { status: 'not_found', reason: 'no such project on the map' };
+      spawnWorker(['--set-review', id, '--data', dataDir()]);
       return { status: 'started' };
     case 'map_place': {
       const { item, project, subject } = id && typeof id === 'object' ? id : {};

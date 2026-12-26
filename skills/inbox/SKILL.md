@@ -1,6 +1,6 @@
 ---
 name: inbox
-description: Go through the Ouroboros inbox in the conversation, one item at a time - learnings waiting for approval, changes to skills and rules, conflicts with a written rule, suggested fixes - discussing each and approving, rejecting or editing it. Opens only when the user types /ouroboros:inbox: the model never starts it, since it can approve.
+description: Go through the Ouroboros inbox in the conversation, one item at a time - learnings waiting for approval, changes to skills and rules, conflicts with a written rule, findings from comparing a project's files, suggested fixes - discussing each and approving, rejecting or editing it. Opens only when the user types /ouroboros:inbox: the model never starts it, since it can approve.
 disable-model-invocation: true
 argument-hint: "[empty for everything | 'this project' | an entry key like cs:22]"
 allowed-tools:
@@ -26,7 +26,7 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/inbox.mjs" <command> --data "$
 
 Run `list` (add `--project "<current working directory>"` when `$ARGUMENTS` says "this project", and pass the same flag to every `show`; start at the given key when `$ARGUMENTS` is one). Tell the user in one or two lines how many entries wait and of which kinds, then start with the first. They can stop at any time; what is left keeps waiting.
 
-Keys: `cf:` a conflict with a written rule, `cs:` a change to an existing file (one per file, possibly several learnings), `it:` a new memory or skill, `sg:` a fix the project could make once instead of learning a workaround.
+Keys: `cf:` a conflict with a written rule, `cs:` a change to an existing file (one per file, possibly several learnings), `it:` a new memory or skill, `fd:` a finding from reading a project's files together (it may change several files at once), `sg:` a fix the project could make once instead of learning a workaround.
 
 ## 2. One entry at a time
 
@@ -50,6 +50,8 @@ Then present the card in this exact shape, translated, without dropping fields:
 Each field is one short line with one kind of information: what it teaches never carries where it came from, and the origin never carries the reasoning. With several learnings in one change, give each its own numbered entry with a `Teaches:` line and a `Came from:` line under it. When the card has no quote, say so in `Came from` ("your words from that session were not found") instead of citing "USER #n".
 
 **The diff.** Copy the diff lines that `show` (or `preview`) printed, unchanged, into a plain code block; drop only the `@@ line N @@` headers. Never retype, shorten or summarize them, never add your own `...` or `(...)`, and never write a diff by hand: a hand-made fragment is what makes a diff unreadable. The first time a diff appears, give its legend in one line: `+` a line added, `-` a line removed, `~` a line changed inside it, with `{+…+}` the words added and `[-…-]` the words removed; `…` marks unchanged text left out. For a new item, show the text it would save instead.
+
+**A finding (`fd:`)** has no session behind it: two files were compared. Replace `Teaches` and `Came from` with `**Goes wrong today:**` (the harm) and `**The files say:**` (one line per quote, with the file's short name), and show one diff per file, each under its path. Your own check matters most here: open every file it names and look for the rule elsewhere, and check the code when the finding relies on it. When the card says "Who decides: you", the question is which side is right: say what each choice would change. When it proposes no exact change, compose one with the user and save it with `edit`, or do it as normal work and run `done`. When the card lists files that also say the old thing (docs, comments in code), approving does not touch them: offer to correct them afterwards as normal work.
 
 ## 3. Ask
 
@@ -78,6 +80,7 @@ If the user answers with a comment or question, discuss it — that is the point
 | Keep current rule (conflict) | `resolve <cf:key> keep --reason "…"` |
 | New rule (conflict) | compose the correction yourself (below), then `resolve <cf:key> new --file <path>` with it |
 | Fix it now (suggestion) | do the fix as normal work (the project's own rules for commits and pushes apply), then `done <sg:key>` |
+| A finding settled by other means | `done <fd:key>` |
 | Already fixed / Dismiss | `done <sg:key>` / `dismiss <sg:key> --reason "…"` |
 
 **Editing.** Write the user's version as JSON to a file in your scratchpad or temp directory (Write tool), run `preview <key> --file <path>`, show the resulting diff **in your message** and confirm, then run `edit <key>` with the same file. Do not pipe the JSON through a heredoc: braces and quotes in a shell command trip Claude Code's command check and cost a permission prompt or a retry.
@@ -97,6 +100,8 @@ The file:
 - `cs:` (change to a file) — `edits` replace the proposed ones entirely, against the file **as it is now** (read it; `old` must occur exactly once). Keep a learning's id in `claims`; list learnings the user rejected in `drop`. A stale change (the file changed since) is fixed the same way.
 - `cf:` (conflict, "new rule") — `edits` correct the contradicted text in the file the conflict names; replace the old rule rather than adding a second one next to it, so the file never contradicts itself.
 - `it:` (new item) — `{ "item": { "title": "…", "description": "…", "body": "…" } }` overrides those fields; `"replace": true` with a full item (as in the `learn` skill) changes its kind or target, e.g. to patch an owning skill instead of creating a memory.
+
+- `fd:` (finding) — `edits` replace the proposed ones entirely, and each names its `file`: `{ "file": "<absolute path>", "old": "…", "new": "…" }`, `{ "file": …, "section": "…", "append": "…" }`, or `{ "file": …, "description": "<the whole new description>" }`. All files are written together or none is.
 
 Write edits in the target file's language and style (English for anything Ouroboros saves unless the file says otherwise). Never put secrets in them.
 

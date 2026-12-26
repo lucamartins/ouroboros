@@ -1,7 +1,7 @@
 {
   "name": "ouroboros",
   "displayName": "Ouroboros",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "Self-learning for Claude Code: reviews your sessions, turns what is worth keeping into memories and skills, and shows usage, value and cost on a local dashboard.",
   "author": {
     "name": "Luca Martins",
@@ -103,6 +103,26 @@
       "title": "Monthly budget of background copy reviews (USD)",
       "description": "Background copy reviews stop for the month once they have cost this much; what they leave is read by the end-of-session review. Separate from the monthly budget.",
       "default": 200,
+      "min": 0
+    },
+    "set_review": {
+      "type": "boolean",
+      "title": "Weekly comparison of a project's files",
+      "description": "Once a week, for a project whose skills, rules, CLAUDE.md files or memories changed, one review reads them all together and looks for what only shows side by side: contradictions, duplicates, missing pointers, descriptions that do not trigger. A second review checks each finding. Nothing is changed: findings wait in the inbox with the quotes and the proposed change, whatever the autonomy. About US$ 6 per project and week on Opus with 65 files, with a monthly budget of its own.",
+      "default": false
+    },
+    "set_review_model": {
+      "type": "string",
+      "title": "Model of the weekly comparison",
+      "description": "It reads a whole project's knowledge at once and checks it against the code, so it needs a strong model with a large context.",
+      "options": ["opus", "sonnet"],
+      "default": "opus"
+    },
+    "set_review_budget_usd": {
+      "type": "number",
+      "title": "Monthly budget of the weekly comparison (USD)",
+      "description": "Comparisons stop for the month once they have cost this much. Separate from the monthly budget.",
+      "default": 30,
       "min": 0
     },
     "skill_reminders": {

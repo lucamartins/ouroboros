@@ -19,6 +19,9 @@ const DEFAULTS = {
   fork_review: false,
   fork_review_every_steps: 15,
   fork_review_budget_usd: 200,
+  set_review: false,
+  set_review_model: 'opus',
+  set_review_budget_usd: 30,
   skill_reminders: false,
 };
 
@@ -95,6 +98,10 @@ function parse(raw) {
     // Its own monthly limit: the copies cost more than everything else together, and must
     // not stop the end-of-session reviews.
     forkReviewBudgetUsd: asNumber(raw('fork_review_budget_usd'), DEFAULTS.fork_review_budget_usd),
+    // Once a week per project, its files are read together (set-review.mjs), with a monthly limit of its own.
+    setReview: asBool(raw('set_review'), DEFAULTS.set_review),
+    setReviewModel: raw('set_review_model') || DEFAULTS.set_review_model,
+    setReviewBudgetUsd: asNumber(raw('set_review_budget_usd'), DEFAULTS.set_review_budget_usd),
     skillReminders: asBool(raw('skill_reminders'), DEFAULTS.skill_reminders),
   };
 }

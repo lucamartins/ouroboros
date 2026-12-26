@@ -11,7 +11,7 @@
 //
 //   node fork-review.mjs --session <id> [--trigger periodic|steps] [--from <line>] [--data <dir>]
 //   node fork-review.mjs --session <id> --transcript <file> --cwd <dir> --dry-run
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,7 @@ import { apply } from './curator.mjs';
 import { logError, monthForkSpend, openDb } from './db.mjs';
 import { memoryDirFor, projectIdFor, skillNameFromPath } from './paths.mjs';
 import { recordRepeat } from './repeats.mjs';
-import { applyLearnings, claudeCommand, insertReview, isAnchored, recordedAutonomy, recordMiss, reviewerEnv, usageOf } from './review-worker.mjs';
+import { applyLearnings, callClaude, claudeCommand, insertReview, isAnchored, jsonAnswer, recordedAutonomy, recordMiss, reviewerEnv, usageOf } from './review-worker.mjs';
 import { forkPrompt, MAX_ITEMS } from './review-prompt.mjs';
 import { sessionStateText } from './session-state.mjs';
 import { buildDigest, contextTokens, isHumanPrompt, readTranscript } from './transcript.mjs';
@@ -32,16 +32,8 @@ const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 
 /** The JSON block that ends the fork's answer, or null. */
 export function parseForkAnswer(text) {
-  const s = String(text || '');
-  const blocks = [...s.matchAll(/```json\s*\n([\s\S]*?)\n```/g)].map((m) => m[1]);
-  for (const candidate of [blocks.at(-1), s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)]) {
-    if (!candidate) continue;
-    try {
-      const o = JSON.parse(candidate);
-      if (Array.isArray(o?.items)) return { items: o.items.slice(0, MAX_ITEMS), repeated: Array.isArray(o.repeated) ? o.repeated : [] };
-    } catch { /* try the next form */ }
-  }
-  return null;
+  const o = jsonAnswer(text, 'items');
+  return o && { items: o.items.slice(0, MAX_ITEMS), repeated: Array.isArray(o.repeated) ? o.repeated : [] };
 }
 
 /** Model, effort and Claude Code version of the session's last answer: the fork must repeat them to hit the cache. */
@@ -70,28 +62,13 @@ export function forkArgs({ sessionId, model, effort }) {
 }
 
 /** Run the fork in the session's folder (a session is found by the folder it ran in). */
-export function runFork({ prompt, cwd, ...session }) {
-  const [cmd, ...pre] = claudeCommand();
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, [...pre, ...forkArgs(session)], { cwd, windowsHide: true, env: reviewerEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-    let out = '';
-    let err = '';
-    const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (err += d));
-    child.on('error', (e) => { clearTimeout(timer); reject(e); });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      let parsed;
-      try { parsed = JSON.parse(out); } catch { return reject(new Error(`fork exited ${code}: ${(err || out).slice(0, 500)}`)); }
-      const answer = parsed.is_error ? null : parseForkAnswer(parsed.result);
-      if (answer) return resolve({ ...answer, result: parsed });
-      const e = new Error(`fork gave no usable answer: ${String(parsed.result || parsed.subtype || '').slice(0, 500)}`);
-      e.result = parsed;
-      reject(e);
-    });
-    child.stdin.end(prompt);
-  });
+export async function runFork({ prompt, cwd, ...session }) {
+  const parsed = await callClaude({ args: forkArgs(session), prompt, cwd, timeoutMs: TIMEOUT_MS, name: 'fork' });
+  const answer = parsed.is_error ? null : parseForkAnswer(parsed.result);
+  if (answer) return { ...answer, result: parsed };
+  const e = new Error(`fork gave no usable answer: ${String(parsed.result || parsed.subtype || '').slice(0, 500)}`);
+  e.result = parsed;
+  throw e;
 }
 
 const squash = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
