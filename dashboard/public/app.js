@@ -1296,41 +1296,33 @@ async function inventoryList(kind, q, project) {
 // ---------- Knowledge › Graph ----------
 const GRAPH_KINDS = [
   ['skill', 'Skills'], ['reference', 'Reference files'], ['memory', 'Memories'],
-  ['instructions', 'CLAUDE.md'], ['rules', 'Rule files'], ['project', 'Projects'],
+  ['instructions', 'CLAUDE.md'], ['rules', 'Rule files'],
 ];
-const GRAPH_KIND_ONE = { skill: 'skill', reference: 'reference file', memory: 'memory', instructions: 'CLAUDE.md', rules: 'rule file', project: 'project' };
+const GRAPH_KIND_ONE = { skill: 'skill', reference: 'reference file', memory: 'memory', instructions: 'CLAUDE.md', rules: 'rule file' };
 const GRAPH_EDGES = [
   ['link', 'Links', 'An explicit [[link]] or markdown link between two files'],
   ['mention', 'Mentions', 'A file names a skill'],
   ['contains', 'Contains', 'A skill and its reference files'],
   ['used', 'Used together', 'Used in the same sessions, at least twice'],
   ['similar', 'Similar', 'Close wording: a hint, not a relation'],
-  ['belongs', 'Project', 'The project an item belongs to'],
 ];
-/** Hidden until turned on: "similar" is only a hint, and the project regions already show what belongs where. */
-const GRAPH_OFF_DEFAULT = ['similar', 'belongs'];
+/** Hidden until turned on: "similar" is only a hint. */
+const GRAPH_OFF_DEFAULT = ['similar'];
 /** How an edge reads from the selected item's side: [outgoing, incoming]. */
 const EDGE_READS = {
   link: ['Links to', 'Linked from'], mention: ['Names', 'Named by'], contains: ['Contains', 'Part of'],
-  used: ['Used together with', 'Used together with'], similar: ['Similar wording', 'Similar wording'], belongs: ['Project', 'In this project'],
+  used: ['Used together with', 'Used together with'], similar: ['Similar wording', 'Similar wording'],
 };
-const GRAPH_HEIGHT = { wide: 640, narrow: 440 };
 const ZOOM_MIN = 0.2;
-const ZOOM_MAX = 4;
-/** Above this zoom memories and instruction files show their names too. */
-const ZOOM_LABELS = 1.5;
-/** Rest length and stiffness of each kind of connection in the layout. */
-const GRAPH_LINK = {
-  belongs: { dist: 80, k: 0.1 },
-  contains: { dist: 38, k: 0.9 },
-  link: { dist: 70, k: 0.7 },
-  mention: { dist: 90, k: 0.5 },
-  used: { dist: 100, k: 0.3 },
-  similar: { dist: 120, k: 0.08 },
-};
-const GRAPH_CENTER = { x: 0, y: 0 };
-/** How far from its hub a project item can be and still widen the project's region. */
-const REGION_REACH = 190;
+const ZOOM_MAX = 5;
+/** Lines drawn at rest: each item's strongest ones, so the map stays readable. */
+const MAIN_PER_ITEM = 1;
+/** Room around an item for its name, and between groups for theirs (drawing units). */
+const ROOM = { item: 25, alone: 33, reference: 13, inside: 6, subject: 22, region: 34 };
+const GENERAL_REGION = 'general';
+const GENERAL_NAME = 'Works everywhere';
+const NO_SUBJECT = 'Not read yet';
+const NO_SUBJECT_PLUGIN = 'Plugin skills';
 
 const listParam = (k) => new Set(param(k).split(',').filter(Boolean));
 /** Connection types hidden now: the URL's list, the defaults when it names none, nothing for `none`. */
@@ -1341,9 +1333,8 @@ function offEdges() {
 }
 
 function nodeRadius(n) {
-  if (n.kind === 'project') return 7;
-  const base = { skill: 8, reference: 4.5, memory: 7, instructions: 7.5, rules: 5.5 }[n.kind] || 6;
-  return Math.min(base + Math.sqrt(n.uses || 0) * 1.1 + Math.min(n.degree || 0, 12) * 0.2 + Math.sqrt(n.folded || 0) * 0.8, 21);
+  const base = { skill: 8, reference: 4.5, memory: 7, instructions: 7.5, rules: 6 }[n.kind] || 6;
+  return Math.min(base + Math.sqrt(n.uses || 0) * 1.1 + Math.min(n.degree || 0, 12) * 0.2 + Math.sqrt(n.folded || 0) * 0.8, 20);
 }
 
 /** Where an item lives in the Knowledge lists, to see it there. */
@@ -1353,35 +1344,82 @@ function knowledgeLink(n) {
   return hashOf('knowledge', seg, new URLSearchParams({ q: n.kind === 'instructions' ? n.path : n.name }));
 }
 
+/** How strong a connection is, to choose the ones drawn at rest: a written link, then shared use, then a mention. */
+const edgeStrength = (e) => ({ contains: 1000, link: 100, mention: 40, used: 30 + Math.min(e.sessions || 0, 60), similar: 10 * (e.score || 0) }[e.type] || 0);
+
+/** The connections to draw at rest: the strongest of each item. A skill's own files always show theirs. */
+function mainEdges(edges) {
+  const by = new Map();
+  for (const e of [...edges].sort((a, b) => edgeStrength(b) - edgeStrength(a))) {
+    if (e.type === 'contains') continue;
+    for (const id of [e.source, e.target]) {
+      const list = by.get(id) || [];
+      if (list.length < MAIN_PER_ITEM) by.set(id, [...list, e]);
+    }
+  }
+  return new Set([...edges.filter((e) => e.type === 'contains'), ...[...by.values()].flat()]);
+}
+
 /**
- * One fixed place per project on an ellipse around the center, where what applies
- * everywhere sits. Projects with connected items share the inner ring; projects whose
- * items are all unconnected (drawn only on request) wait on an outer one. Stable across
- * filters: by name, from the whole data.
+ * Where everything goes: a circle per region (a project, or what works everywhere), in it a
+ * circle per subject, in it the items; an open skill is a circle of its own with its files.
+ * Nothing overlaps and nothing sits in a circle it is not part of. Packed from the data
+ * alone, largest first, so the same knowledge always gives the same map.
  */
-function projectAnchors(data) {
-  const hubs = data.nodes.filter((n) => n.kind === 'project').sort((a, b) => a.label.localeCompare(b.label));
-  const connected = new Set(data.nodes.filter((n) => n.kind !== 'project' && n.degree && n.project_id).map((n) => n.project_id));
-  const inner = hubs.filter((hub) => connected.has(hub.project_id));
-  const outer = hubs.filter((hub) => !connected.has(hub.project_id));
-  const anchors = new Map();
-  const ring = (list, r, turn) => list.forEach((hub, i) => {
-    const a = -Math.PI / 2 + turn + (i * 2 * Math.PI) / list.length;
-    anchors.set(hub.project_id, { x: Math.cos(a) * r * 1.3, y: Math.sin(a) * r * 0.8 });
+function layoutMap(items, regions, open) {
+  const nameOf = new Map(regions.map((r) => [r.id, r]));
+  const groups = new Map();
+  const add = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
+  const files = new Map();
+  for (const n of items) if (n.kind === 'reference' && n.parent && (open === true || n.parent === open)) add(files, n.parent, () => []).push(n);
+  for (const n of items) {
+    if (files.get(n.parent)?.includes(n) && items.some((m) => m.id === n.parent)) continue;
+    const rid = n.place?.region || GENERAL_REGION;
+    const region = add(groups, rid, () => ({ id: rid, name: nameOf.get(rid)?.name || GENERAL_NAME, inside: nameOf.get(rid)?.inside || [], subjects: new Map() }));
+    const subject = n.place?.subject || (n.place?.basis === 'plugin' ? NO_SUBJECT_PLUGIN : NO_SUBJECT);
+    add(region.subjects, subject, () => ({ id: `${rid}|${subject}`, name: subject, region: rid, items: [] })).items.push(n);
+  }
+  const leaf = (n, alone) => ({ node: n, room: n.kind === 'reference' ? ROOM.reference : Math.max(ROOM.item, n.r + 14, alone ? ROOM.alone : 0) });
+  const tree = {
+    children: [...groups.values()].map((region) => ({
+      region,
+      children: [...region.subjects.values()].map((subject) => ({
+        subject,
+        children: subject.items.sort((a, b) => b.r - a.r || a.label.localeCompare(b.label)).map((n) => (files.has(n.id)
+          ? { family: n, children: [leaf(n), ...files.get(n.id).sort((a, b) => a.label.localeCompare(b.label)).map((f) => leaf(f))] }
+          : leaf(n, subject.items.length < 3))),
+      })),
+    })),
+  };
+  const root = d3.hierarchy(tree).sum((d) => (d.room ? d.room ** 2 : 0)).sort((a, b) => b.value - a.value || 0);
+  d3.pack().radius((d) => d.data.room).padding((d) => (d.depth === 0 ? ROOM.region : d.depth === 1 ? ROOM.subject : d.data.family ? 2 : ROOM.inside))(root);
+  const out = { items: new Map(), regions: [], subjects: [], families: [] };
+  root.each((d) => {
+    const at = { x: d.x - root.x, y: d.y - root.y, r: d.r };
+    if (d.data.node) out.items.set(d.data.node.id, at);
+    else if (d.data.family) out.families.push({ ...at, id: d.data.family.id, files: d.children.length - 1 });
+    // The item circles already hold the room for the names: the drawn ring adds a little.
+    else if (d.data.subject) out.subjects.push({ ...d.data.subject, ...at, r: at.r });
+    else if (d.data.region) out.regions.push({ ...d.data.region, ...at, r: at.r + 14, items: [...d.data.region.subjects.values()].flatMap((x) => x.items) });
   });
-  ring(inner, inner.length < 2 && !outer.length ? 0 : 260 + inner.length * 20, 0);
-  ring(outer, 420 + outer.length * 20, Math.PI / Math.max(outer.length, 1));
-  return anchors;
+  return out;
 }
 
 async function graphList(project) {
   const plugins = param('plugins') === 'all' ? 'all' : '';
   const data = await api('graph', { project, plugins });
+  // Another set of items is another map: the view of the last one says nothing about it.
+  const shown = `${project}|${plugins}`;
+  if (state.graphShown !== shown) Object.assign(state, { graphShown: shown, graphCam: null, graphGlided: false });
+  if (data.map.running) followMap();
   if (!data.stats.items) {
     return h('div', { class: 'panel' }, h('div', { class: 'empty' }, h('p', {}, project ? 'Nothing Claude knows belongs to this project yet.' : 'Nothing to draw yet: no skill, memory or instruction file was found.')));
   }
   return graphView(data);
 }
+
+/** Load the graph again (a place changed, the map was updated), keeping the view. */
+const reloadGraph = () => fillKnowledge(document.querySelector('.results'), 'graph');
 
 /**
  * The graph page: filters, the drawing and a side panel with the selected item (or a
@@ -1389,15 +1427,12 @@ async function graphList(project) {
  * page works with a keyboard and a screen reader.
  *
  * To stay legible it draws less than the data holds: a skill's reference files fold into
- * it until the skill (or one of its files) is selected, unconnected items wait in the
- * panel, and "similar" and project lines are off. Each can be turned back on.
+ * it until the skill (or one of its files) is selected, and at rest only the strongest
+ * connections of each item are drawn; pointing at an item draws all of its own.
  */
 function graphView(data) {
   const byId = new Map(data.nodes.map((n) => [n.id, n]));
   const hasRefs = new Set(data.nodes.filter((n) => n.kind === 'reference' && n.parent).map((n) => n.parent));
-  const anchors = projectAnchors(data);
-  /** The view, kept while this page redraws (filters, opening a skill). */
-  const cam = { t: null };
   const wrap = h('div', { class: 'graph-page' });
 
   const kindChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Kinds of items' }, GRAPH_KINDS
@@ -1415,9 +1450,9 @@ function graphView(data) {
   const check = (key, on, label, title, change) => h('label', { class: 'check small muted', title },
     h('input', { type: 'checkbox', checked: on, 'data-fk': key, onchange: (e) => change(e.target.checked) }), label);
   const toggles = h('div', { class: 'graph-toggles' },
+    check('lines', param('lines') === 'all', 'Every connection', 'At rest only the strongest connection of each item is drawn; pointing at an item shows all of its own', (on) => { setNav({ set: { lines: on ? 'all' : '' }, push: false }); paint(); }),
     check('refs', param('refs') === 'all', 'Open every skill', 'Reference files fold into their skill; selecting a skill opens it', (on) => { setNav({ set: { refs: on ? 'all' : '' }, push: false }); paint(); }),
-    check('lonely', param('lonely') === 'show', 'Unconnected items', 'Items nothing links to, names or uses with something else; listed in the panel', (on) => { setNav({ set: { lonely: on ? 'show' : '' }, push: false }); paint(); }),
-    check('plugins', param('plugins') === 'all', 'All plugin skills', 'Plugin skills nothing here uses or names are left out by default', (on) => { setNav({ set: { plugins: on ? 'all' : '' }, push: false }); fillKnowledge(document.querySelector('.results'), 'graph'); }));
+    check('plugins', param('plugins') === 'all', 'All plugin skills', 'Plugin skills nothing here uses or names are left out by default', (on) => { setNav({ set: { plugins: on ? 'all' : '' }, push: false }); reloadGraph(); }));
 
   function toggleHidden(kind) {
     const set = listParam('hide');
@@ -1441,21 +1476,14 @@ function graphView(data) {
   /** Whether selecting an item can bring it into the drawing (only a kind filter keeps it out). */
   const revealable = (id) => byId.has(id) && !listParam('hide').has(byId.get(id).kind);
 
-  /** What to draw now: the visible items, their connections (a folded file's drawn from its skill) and what was left out. */
+  /** What to draw now: the visible items and their connections (a folded file's drawn from its skill). */
   function visible() {
     const hidden = listParam('hide');
     const off = offEdges();
     const allRefs = param('refs') === 'all';
-    const showLonely = param('lonely') === 'show';
-    const sel = param('sel');
-    const open = allRefs ? null : familyOf(sel);
-    const shown = (n) => n.kind !== 'project' && !hidden.has(n.kind)
-      && (n.kind !== 'reference' || !n.parent || allRefs || n.parent === open)
-      && (n.degree || showLonely || n.id === sel);
-    const items = data.nodes.filter(shown);
+    const open = allRefs ? null : familyOf(param('sel'));
+    const items = data.nodes.filter((n) => !hidden.has(n.kind) && (n.kind !== 'reference' || !n.parent || allRefs || n.parent === open));
     const ids = new Set(items.map((n) => n.id));
-    const hubs = hidden.has('project') ? [] : data.nodes.filter((n) => n.kind === 'project' && items.some((m) => m.project_id === n.project_id));
-    for (const hub of hubs) ids.add(hub.id);
     const at = (id) => {
       if (ids.has(id)) return id;
       const n = byId.get(id);
@@ -1477,8 +1505,7 @@ function graphView(data) {
     if (!hidden.has('reference')) {
       for (const n of data.nodes) if (n.kind === 'reference' && n.parent && !ids.has(n.id) && ids.has(n.parent)) folded.set(n.parent, (folded.get(n.parent) || 0) + 1);
     }
-    const lonelyHidden = showLonely ? 0 : data.nodes.filter((n) => n.kind !== 'project' && !n.degree && !hidden.has(n.kind) && n.id !== sel).length;
-    return { nodes: [...items, ...hubs].map((n) => (folded.has(n.id) ? { ...n, folded: folded.get(n.id) } : n)), edges, open, folding: !allRefs, lonelyHidden };
+    return { nodes: items.map((n) => (folded.has(n.id) ? { ...n, folded: folded.get(n.id) } : n)), edges, open, folding: !allRefs };
   }
 
   const holder = h('div', { class: 'graph-holder' });
@@ -1493,10 +1520,9 @@ function graphView(data) {
     for (const b of edgeChips.children) b.setAttribute('aria-pressed', String(!off.has(b.dataset.fk.slice(5))));
     drawing?.stop();
     drawing = drawGraph({
-      ...visible(), all: data, holder, side, anchors, cam, focus, familyOf, revealable,
-      /** Select an item that needs a redraw: it is folded or unconnected, or its skill opens or closes. */
+      ...visible(), all: data, holder, side, focus, familyOf, revealable,
+      /** Select an item that needs a redraw: it is folded, or its skill opens or closes. */
       focusOn: (id) => { setNav({ set: { sel: id || '' }, push: false }); paint({ focus: !!id }); },
-      showLonely: () => { setNav({ set: { lonely: 'show' }, push: false }); toggles.querySelector('[data-fk="lonely"]').checked = true; paint(); },
     });
     state.graph = drawing;
   }
@@ -1504,85 +1530,100 @@ function graphView(data) {
   return wrap;
 }
 
-function drawGraph({ nodes, edges, all, holder, side, anchors, cam, focus, open, folding, lonelyHidden, familyOf, revealable, focusOn, showLonely }) {
+/** Follow a map update, started here or by the daily maintenance, until it ends; then draw the new map. */
+async function followMap() {
+  if (state.mapPoll) return;
+  state.mapPoll = true;
+  const since = (state.mapAsked ||= Date.now());
+  try {
+    for (let i = 0; i < 200; i++) {
+      await new Promise((r) => setTimeout(r, 2500));
+      if (state.nav.tab !== 'knowledge' || state.nav.sub !== 'graph') return;
+      const { map } = await api('graph', { project: param('project') });
+      // The process takes a moment to start: not running in the first seconds says nothing.
+      if (map.running || (i < 3 && (map.last?.ts || 0) < since)) continue;
+      const st = map.last?.ts >= since ? map.last : null;
+      state.mapPoll = false; // before the redraw, which says whether an update is running
+      if (!st || st.status === 'failed') toast('The map could not be updated. See System › Health.', true);
+      else if (st.status === 'budget') toast('The monthly budget is spent: the rest waits for next month.', true);
+      else toast(st.read ? `${fmt.plural(st.read, 'item')} placed on the map for ${fmt.usd(st.cost)}` : 'The map was already up to date');
+      await reloadGraph();
+      return;
+    }
+  } catch (err) { toast(err.message, true); } finally {
+    state.mapPoll = false;
+    state.mapAsked = null;
+  }
+}
+
+async function updateMapNow(rebuild) {
+  try {
+    const asked = Date.now();
+    const r = await act('map_update', rebuild ? 'rebuild' : null);
+    toast(r.status === 'running' ? 'An update is already running. Try again when it ends.' : 'Claude is reading the items. This takes about a minute.');
+    state.mapAsked ||= asked;
+    followMap();
+    await reloadGraph();
+  } catch (err) { toast(err.message, true); }
+}
+
+function drawGraph({ nodes, edges, all, holder, side, focus, open, folding, familyOf, revealable, focusOn }) {
+  // Kept while the page is open: where everything was, to move from there, and the view.
   const saved = (state.graphPos ||= new Map());
   const motion = !reducedMotion();
-  const neighbors = new Map(nodes.map((n) => [n.id, new Set()]));
-  const degree = new Map();
-  for (const e of edges) {
-    neighbors.get(e.source)?.add(e.target);
-    neighbors.get(e.target)?.add(e.source);
-    for (const id of [e.source, e.target]) degree.set(id, (degree.get(id) || 0) + 1);
-  }
-  const sim = nodes.map((n) => ({ ...n, r: nodeRadius(n), labelText: shortLabel(n), charge: n.kind === 'project' ? -160 : -(80 + Math.min(n.degree || 0, 12) * 14) }));
-  const byId = new Map(sim.map((n) => [n.id, n]));
+  const items = nodes.map((n) => ({ ...n, r: nodeRadius(n), labelText: shortLabel(n) }));
+  const byId = new Map(items.map((n) => [n.id, n]));
   const allById = new Map(all.nodes.map((n) => [n.id, n]));
-  const anchorOf = (n) => (n.project_id && anchors.get(n.project_id)) || GRAPH_CENTER;
+  const neighbors = new Map(items.map((n) => [n.id, new Set()]));
+  for (const e of edges) { neighbors.get(e.source).add(e.target); neighbors.get(e.target).add(e.source); }
+  const place = layoutMap(items, all.regions, folding ? open : true);
+  const first = !items.some((n) => saved.has(n.id));
+  for (const n of items) {
+    Object.assign(n, { tx: place.items.get(n.id).x, ty: place.items.get(n.id).y });
+    // An item new to the drawing starts from its skill, or in its place.
+    const from = saved.get(n.id) || saved.get(n.parent) || { x: n.tx, y: n.ty };
+    Object.assign(n, { x: from.x, y: from.y, fx: from.x, fy: from.y });
+  }
+  const groups = [...place.regions.map((g) => ({ ...g, level: 'region', key: `r:${g.id}` })), ...place.subjects.map((g) => ({ ...g, level: 'subject', key: `s:${g.id}` })), ...place.families.map((g) => ({ ...g, level: 'family', key: `f:${g.id}` }))];
+  for (const g of groups) g.from = saved.get(g.key) || { x: g.x, y: g.y, r: g.level === 'family' ? 0 : g.r };
 
-  // Saved positions survive redraws. A newcomer starts next to a placed neighbor; with
-  // nothing placed, near the center on the way to its project, so the drawing unfolds.
-  let fresh = 0;
-  sim.forEach((n, i) => {
-    const p = saved.get(n.id);
-    if (p) { n.x = p.x; n.y = p.y; return; }
-    fresh++;
-    const near = [...neighbors.get(n.id)].map((id) => saved.get(id)).find(Boolean);
-    const a = anchorOf(n);
-    const base = near || { x: a.x * 0.25, y: a.y * 0.25 };
-    const d = near ? 14 : 6 * Math.sqrt(i + 1);
-    n.x = base.x + Math.cos(i * 2.4) * d;
-    n.y = base.y + Math.sin(i * 2.4) * d;
-  });
-
-  const links = edges.map((e) => ({ e, source: e.source, target: e.target, ...(GRAPH_LINK[e.type] || GRAPH_LINK.link) }));
-  const simulation = d3.forceSimulation(sim)
-    .force('link', d3.forceLink(links).id((n) => n.id).distance((l) => l.dist)
-      .strength((l) => l.k / Math.min(degree.get(l.e.source) || 1, degree.get(l.e.target) || 1)))
-    .force('charge', d3.forceManyBody().strength((n) => n.charge).distanceMax(500))
-    .force('collide', d3.forceCollide((n) => n.r + (n.kind === 'skill' ? 14 : 5)).strength(0.75))
-    // Each project's items gather at its place; what applies everywhere, at the center.
-    .force('x', d3.forceX((n) => anchorOf(n).x).strength((n) => (n.kind === 'project' ? 0.5 : n.project_id ? 0.3 : 0.05)))
-    .force('y', d3.forceY((n) => anchorOf(n).y).strength((n) => (n.kind === 'project' ? 0.5 : n.project_id ? 0.3 : 0.05)))
-    .alpha(!fresh ? 0.06 : fresh === sim.length ? 1 : 0.5)
-    .stop();
-
-  const svg = s('svg', { class: 'graph', role: 'img', 'aria-label': `Knowledge graph: ${fmt.plural(sim.filter((n) => n.kind !== 'project').length, 'item')} and ${fmt.plural(edges.length, 'connection')}. Use the panel to browse them.` });
+  const svg = s('svg', { class: 'graph', role: 'img', 'aria-label': `Map of ${fmt.plural(items.length, 'item')} in ${fmt.plural(place.regions.length, 'region')}, with ${fmt.plural(edges.length, 'connection')}. Use the panel to browse them.` });
   // A dot grid that pans and zooms with the drawing, so moving the view reads as moving.
   const pattern = s('pattern', { id: 'graph-grid', width: 26, height: 26, patternUnits: 'userSpaceOnUse' }, s('circle', { class: 'grid-dot', cx: 13, cy: 13, r: 0.9 }));
   const grid = s('rect', { class: 'graph-grid', fill: 'url(#graph-grid)' });
   const viewport = s('g', {});
-  const regionLayer = s('g', { class: 'regions' });
+  const areaLayer = s('g', { class: 'areas' });
   const edgeLayer = s('g', { class: 'edges' });
   const nodeLayer = s('g', { class: 'nodes' });
-  viewport.append(regionLayer, edgeLayer, nodeLayer);
+  const nameLayer = s('g', { class: 'area-names' });
+  viewport.append(areaLayer, edgeLayer, nodeLayer, nameLayer);
   svg.append(s('defs', {}, pattern), grid, viewport);
 
-  // One soft region per project, around its items, named on top.
-  const regions = sim.filter((n) => n.kind === 'project').map((hub) => {
-    const circle = s('circle', { class: 'region' });
-    const label = s('text', { class: 'region-label' }, hub.label);
-    const g = s('g', { class: 'region-g' }, circle, label);
-    regionLayer.append(g);
-    return { hub, members: sim.filter((n) => n.project_id === hub.project_id), circle, label, g };
-  });
+  for (const g of groups) {
+    g.circle = s('circle', { class: `area ${g.level}${g.id === GENERAL_REGION ? ' general' : ''}`, 'data-group': g.level === 'family' ? null : g.key });
+    areaLayer.append(g.circle);
+    if (g.level === 'family') continue;
+    g.text = s('text', { class: `area-name ${g.level}`, 'data-group': g.key }, g.name);
+    nameLayer.append(g.text);
+  }
 
-  const edgeEls = links.map((l) => {
-    const el = s('path', { class: `edge e-${l.e.type} k-${byId.get(l.e.source)?.kind}` });
+  const main = param('lines') === 'all' ? new Set(edges) : mainEdges(edges);
+  const edgeEls = edges.map((e) => {
+    const el = s('path', { class: `edge e-${e.type} k-${byId.get(e.source).kind}${main.has(e) ? '' : ' quiet'}` });
     edgeLayer.append(el);
-    return { l, el };
+    return { e, a: byId.get(e.source), b: byId.get(e.target), el };
   });
   const nodeEls = new Map();
-  sim.forEach((n, i) => {
-    const g = s('g', { class: `node k-${n.kind}${n.learned ? ' learned' : ''}${n.degree || n.kind === 'project' ? '' : ' lonely'}`, 'data-id': n.id });
-    const body = s('g', { class: 'body' }, s('circle', { class: 'halo', r: n.r + 6 }), s('circle', { class: 'core', r: n.r }));
+  items.forEach((n, i) => {
+    const g = s('g', { class: `node k-${n.kind}${n.learned ? ' learned' : ''}`, 'data-id': n.id });
+    const body = s('g', { class: 'body' }, s('circle', { class: 'halo', r: n.r + 5 }), s('circle', { class: 'core', r: n.r }));
     // A folded skill wears a dashed ring and the number of files it holds.
     if (n.folded) body.append(s('circle', { class: 'stack', r: n.r + 3.5 }));
-    g.append(body);
-    if (n.kind !== 'project') g.append(s('text', { class: 'label', y: n.r + 4 }, n.labelText));
+    g.append(body, s('text', { class: 'label', y: n.r + 4 }, n.labelText));
     if (n.folded) g.append(s('text', { class: 'count', x: n.r + 3, y: -n.r + 1 }, `+${n.folded}`));
     if (motion && !saved.has(n.id)) {
       g.classList.add('enter');
-      body.style.animationDelay = `${Math.min(i * 7, 520)}ms`; // CSSOM: allowed under the CSP
+      body.style.animationDelay = `${Math.min(i * 5, 420)}ms`; // CSSOM: allowed under the CSP
     }
     nodeLayer.append(g);
     nodeEls.set(n.id, g);
@@ -1591,241 +1632,222 @@ function drawGraph({ nodes, edges, all, holder, side, anchors, cam, focus, open,
   const controls = h('div', { class: 'graph-controls' },
     h('button', { type: 'button', class: 'btn icon small', 'aria-label': 'Zoom in', title: 'Zoom in', onclick: () => zoomBy(1.5) }, '+'),
     h('button', { type: 'button', class: 'btn icon small', 'aria-label': 'Zoom out', title: 'Zoom out', onclick: () => zoomBy(1 / 1.5) }, '−'),
-    h('button', { type: 'button', class: 'btn small', title: 'Fit everything in view', onclick: () => { userMoved = true; moveTo(frameAll()); } }, 'Fit'));
-  const hint = h('p', { class: 'graph-hint' }, folding ? 'Drag to move · scroll to zoom · click a skill to open its files' : 'Drag to move · scroll to zoom · click an item');
+    h('button', { type: 'button', class: 'btn small', title: 'Fit everything in view', onclick: () => { state.graphCam = null; moveTo(frameAll()); } }, 'Fit'));
+  const hint = h('p', { class: 'graph-hint' }, 'Drag to move · scroll to zoom · click an item, a subject or a project');
   holder.replaceChildren(svg, controls, hint);
 
-  let size = { w: holder.clientWidth || 800, h: holder.clientHeight || GRAPH_HEIGHT.wide };
+  let size = { w: holder.clientWidth || 800, h: holder.clientHeight || 640 };
   const setBox = () => {
     svg.setAttribute('viewBox', `${-size.w / 2} ${-size.h / 2} ${size.w} ${size.h}`);
     for (const [k, v] of Object.entries({ x: -size.w / 2, y: -size.h / 2, width: size.w, height: size.h })) grid.setAttribute(k, v);
   };
   setBox();
 
-  // Camera: d3-zoom owns pan, wheel, pinch and the animated moves. On a first drawing it
-  // follows the layout as it unfolds, until the user takes the view over; a redraw keeps
-  // the view it had.
+  // Camera: d3-zoom owns pan, wheel, pinch and the animated moves. The whole map is in view
+  // until the user moves it; a redraw keeps the view it had.
   let view = d3.zoomIdentity;
-  let userMoved = !!cam.t;
   const zoom = d3.zoom().scaleExtent([ZOOM_MIN, ZOOM_MAX]).on('zoom', (ev) => {
-    if (ev.sourceEvent) { userMoved = true; hideTip(); }
+    if (ev.sourceEvent) { state.graphCam = ev.transform; state.graphGlided = false; hideTip(); }
     view = ev.transform;
-    cam.t = view;
     const t = view.toString();
     viewport.setAttribute('transform', t);
     pattern.setAttribute('patternTransform', t);
     svg.style.setProperty('--zoom', String(view.k));
-    svg.classList.toggle('zoomed', view.k >= ZOOM_LABELS);
-    queueDeclutter();
+    queueNames();
   });
   const svgSel = d3.select(svg).call(zoom).on('dblclick.zoom', null);
 
-  function frameOf(list, maxK = 1.6, extra = []) {
+  /** The view that shows a set of circles ({x, y, r}). */
+  function frameOf(list, maxK = 1.6, pad = 26) {
     if (!list.length) return view;
-    const xs = [...list.map((n) => n.x), ...extra.map((b) => b.x)];
-    const ys = [...list.map((n) => n.y), ...extra.map((b) => b.y)];
-    const [x0, x1, y0, y1] = [Math.min(...xs) - 50, Math.max(...xs) + 50, Math.min(...ys) - 60, Math.max(...ys) + 50];
-    const k = Math.min(Math.max(Math.min(size.w / (x1 - x0), size.h / (y1 - y0)), ZOOM_MIN), maxK);
+    const x0 = Math.min(...list.map((c) => c.x - c.r));
+    const x1 = Math.max(...list.map((c) => c.x + c.r));
+    const y0 = Math.min(...list.map((c) => c.y - c.r));
+    const y1 = Math.max(...list.map((c) => c.y + c.r));
+    const k = Math.min(Math.max(Math.min((size.w - pad * 2) / (x1 - x0), (size.h - pad * 2) / (y1 - y0)), ZOOM_MIN), maxK);
     return d3.zoomIdentity.translate(-((x0 + x1) / 2) * k, -((y0 + y1) / 2) * k).scale(k);
   }
-  /** The whole drawing, its project regions and their names included. */
-  const frameAll = () => frameOf(sim, 1.6, regions.flatMap((r) => (r.box ? [{ x: r.box.x0, y: r.box.y0 }, { x: r.box.x1, y: r.box.y1 }] : [])));
-  function moveTo(t, ms = 700) {
+  const frameAll = () => frameOf(place.regions);
+  function moveTo(t, ms = 600) {
     if (motion && ms) svgSel.transition().duration(ms).ease(d3.easeCubicInOut).call(zoom.transform, t);
     else svgSel.interrupt().call(zoom.transform, t);
   }
-  const zoomBy = (f) => { userMoved = true; if (motion) svgSel.transition().duration(250).ease(d3.easeCubicOut).call(zoom.scaleBy, f); else svgSel.call(zoom.scaleBy, f); };
-  /** Ease the view toward the whole drawing, a little each tick. */
-  function follow() {
-    if (userMoved) return;
-    const t = frameAll();
-    const f = 0.1;
-    svgSel.call(zoom.transform, d3.zoomIdentity.translate(view.x + (t.x - view.x) * f, view.y + (t.y - view.y) * f).scale(view.k + (t.k - view.k) * f));
-  }
-  /** Glide to an item and its neighbors, zooming in no further than needed. */
+  const zoomBy = (f) => {
+    if (motion) svgSel.transition().duration(250).ease(d3.easeCubicOut).call(zoom.scaleBy, f).on('end', () => { state.graphCam = view; });
+    else { svgSel.call(zoom.scaleBy, f); state.graphCam = view; }
+  };
+  const spot = (n, r = 46) => ({ x: n.tx, y: n.ty, r });
+  /** Glide to an item: its open skill when that holds many files, else everything it is connected to. */
   function centerOn(id) {
     const n = byId.get(id);
     if (!n) return;
-    userMoved = true;
-    moveTo(frameOf([n, ...[...neighbors.get(id)].map((m) => byId.get(m))], Math.max(view.k, 1.3)));
+    const family = place.families.find((f) => f.id === familyOf(id));
+    const t = frameOf(family?.files > 8 ? [family] : [spot(n), ...[...neighbors.get(id)].map((m) => spot(byId.get(m)))], 1.8, 40);
+    glide(t);
+  }
+  /** A move the page makes on its own: closing what it moved to goes back to the whole map. */
+  function glide(t) {
+    state.graphCam = t;
+    state.graphGlided = true;
+    moveTo(t);
   }
 
   const ro = new ResizeObserver(() => {
-    if (!svg.isConnected) { ro.disconnect(); return; }
+    if (!svg.isConnected) { if (shown) ro.disconnect(); return; }
+    shown = true;
     size = { w: holder.clientWidth || size.w, h: holder.clientHeight || size.h };
     setBox();
-    if (!userMoved) moveTo(frameAll(), 0);
+    if (!state.graphCam) moveTo(frameAll(), 0);
   });
+  let shown = false;
   ro.observe(holder);
 
+  /** A slight bend for relations, a straight line inside a skill. */
   function arc(a, b, type) {
-    // Straight for structure (project, contains), a slight bend for relations.
-    const bend = type === 'belongs' || type === 'contains' ? 0 : 0.13;
+    const bend = type === 'contains' ? 0 : 0.16;
     const mx = (a.x + b.x) / 2 - (b.y - a.y) * bend;
     const my = (a.y + b.y) / 2 + (b.x - a.x) * bend;
     return `M${a.x.toFixed(1)},${a.y.toFixed(1)}Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`;
   }
-  function paintPositions() {
-    for (const { l, el } of edgeEls) el.setAttribute('d', arc(l.source, l.target, l.e.type));
-    for (const n of sim) nodeEls.get(n.id).setAttribute('transform', `translate(${n.x.toFixed(1)} ${n.y.toFixed(1)})`);
-    for (const r of regions) {
-      // Around the project's hub; an item its links pull far away stays outside the region.
-      const cx = r.hub.x;
-      const cy = r.hub.y;
-      const radius = Math.max(44, ...r.members.map((m) => Math.hypot(m.x - cx, m.y - cy) + m.r).filter((d) => d < REGION_REACH).map((d) => d + 22));
-      r.circle.setAttribute('cx', cx.toFixed(1));
-      r.circle.setAttribute('cy', cy.toFixed(1));
-      r.circle.setAttribute('r', radius.toFixed(1));
-      r.label.setAttribute('x', cx.toFixed(1));
-      r.label.setAttribute('y', (cy - radius - 6).toFixed(1));
-      // frameOf pads by about 50: the box leaves that out, but keeps the name's width.
-      const half = Math.max(radius, (r.hub.label.length * 7) / 2 + 20) - 40;
-      r.box = { x0: cx - half, x1: cx + half, y0: cy - radius - 4, y1: cy + radius - 40 };
+  function paintPositions(p) {
+    const mix = (a, b) => a + (b - a) * p;
+    for (const n of items) { n.x = mix(n.fx, n.tx); n.y = mix(n.fy, n.ty); nodeEls.get(n.id).setAttribute('transform', `translate(${n.x.toFixed(1)} ${n.y.toFixed(1)})`); }
+    for (const { e, a, b, el } of edgeEls) el.setAttribute('d', arc(a, b, e.type));
+    for (const g of groups) {
+      const at = { x: mix(g.from.x, g.x), y: mix(g.from.y, g.y), r: mix(g.from.r, g.r) };
+      g.circle.setAttribute('cx', at.x.toFixed(1));
+      g.circle.setAttribute('cy', at.y.toFixed(1));
+      g.circle.setAttribute('r', at.r.toFixed(1));
+      g.text?.setAttribute('x', at.x.toFixed(1));
+      g.text?.setAttribute('y', (at.y + at.r * (g.edge || -1)).toFixed(1));
     }
   }
-  const save = () => { for (const n of sim) saved.set(n.id, { x: n.x, y: n.y }); };
 
-  // Names that would overlap another one wait for zoom, hover or selection; the larger,
-  // better connected item keeps its name.
-  let declutterQueued = false;
-  function declutter() {
+  // Names. A project and a subject name their circle on its upper edge (a subject on the
+  // lower one when the upper has no room); items take what room is left, the larger first. A name with no room waits for zoom, hover or selection.
+  let namesQueued = false;
+  let selected = null;
+  let hovered = null;
+  const cut = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  function fitNames() {
     const k = view.k;
-    const zoomed = k >= ZOOM_LABELS;
-    const boxes = [];
-    const crowded = new Set();
-    const named = sim.filter((n) => n.kind === 'skill' || (zoomed && (n.kind === 'memory' || n.kind === 'instructions' || n.kind === 'rules')))
-      .sort((a, b) => b.r - a.r || (b.degree || 0) - (a.degree || 0));
-    for (const n of named) {
-      const w = (n.labelText.length * 6 + 6) / k;
-      const box = { x0: n.x - w / 2, x1: n.x + w / 2, y0: n.y + n.r + 3, y1: n.y + n.r + 3 + 13 / k };
-      if (boxes.some((o) => box.x0 < o.x1 && box.x1 > o.x0 && box.y0 < o.y1 && box.y1 > o.y0)) crowded.add(n.id);
-      else boxes.push(box);
+    const taken = [];
+    const discs = items.map((n) => ({ id: n.id, x0: n.tx - n.r, x1: n.tx + n.r, y0: n.ty - n.r, y1: n.ty + n.r }));
+    const claim = (box, own = null, over = false) => {
+      if (taken.some((o) => cut(box, o)) || (!over && discs.some((d) => d.id !== own && cut(box, d)))) return false;
+      taken.push(box);
+      return true;
+    };
+    const nameItem = (n) => {
+      const half = (n.labelText.length * 5.7 + 4) / 2 / k;
+      const box = { x0: n.tx - half, x1: n.tx + half, y0: n.ty + n.r + 3, y1: n.ty + n.r + 3 + 12 / k };
+      nodeEls.get(n.id).classList.toggle('crowded', !claim(box, n.id));
+    };
+    // With an item in focus, its name and those it is connected to come first.
+    const lit = hovered || selected;
+    const bySize = [...items].sort((a, b) => (b.id === lit) - (a.id === lit) || (b.kind === 'skill') - (a.kind === 'skill') || b.r - a.r || (b.degree || 0) - (a.degree || 0));
+    const inFocus = (n) => !!lit && (n.id === lit || neighbors.get(lit).has(n.id));
+    bySize.filter(inFocus).forEach(nameItem);
+    for (const level of ['region', 'subject']) {
+      const [w, up, down] = level === 'region' ? [8.2, 11, 11] : [6.6, 8, 8];
+      for (const g of groups.filter((x) => x.level === level).sort((a, b) => b.r - a.r)) {
+        const half = (g.name.length * w + 8) / 2 / k;
+        const box = (edge) => ({ x0: g.x - half, x1: g.x + half, y0: g.y + g.r * edge - up / k, y1: g.y + g.r * edge + down / k });
+        const edge = [-1, 1].find((e) => claim(box(e))) || [-1, 1].find((e) => claim(box(e), null, true));
+        g.text.classList.toggle('crowded', !edge);
+        if (edge && edge !== (g.edge || -1)) { g.edge = edge; g.text.setAttribute('y', (g.y + g.r * edge).toFixed(1)); }
+      }
     }
-    for (const [id, g] of nodeEls) g.classList.toggle('crowded', crowded.has(id));
+    bySize.filter((n) => !inFocus(n)).forEach(nameItem);
   }
-  function queueDeclutter() {
-    if (declutterQueued) return;
-    declutterQueued = true;
-    requestAnimationFrame(() => { declutterQueued = false; declutter(); });
+  function queueNames() {
+    if (namesQueued) return;
+    namesQueued = true;
+    requestAnimationFrame(() => { namesQueued = false; fitNames(); });
   }
 
-  // Layout: unfolds on screen, or is computed at once when the user prefers less motion.
-  let seen = false;
-  let waited = 0;
-  let ticks = 0;
-  if (cam.t) svgSel.call(zoom.transform, cam.t);
-  if (motion) {
-    simulation.on('tick', () => {
-      if (!svg.isConnected) {
-        // Stop once the drawing left the page (or never reached it).
-        if (seen || ++waited > 120) { simulation.stop(); ro.disconnect(); }
-        return;
-      }
-      seen = true;
-      paintPositions();
-      follow();
-      if (++ticks % 6 === 0) queueDeclutter();
-    }).on('end', () => { save(); declutter(); });
-    paintPositions();
-    if (!cam.t) moveTo(frameAll(), 0);
-    simulation.restart();
-  } else {
-    simulation.tick(Math.ceil(Math.log(simulation.alphaMin()) / Math.log(1 - simulation.alphaDecay())));
-    paintPositions();
-    if (!cam.t) moveTo(frameAll(), 0);
-    save();
-  }
-  declutter();
+  const save = () => {
+    for (const n of items) saved.set(n.id, { x: n.x, y: n.y });
+    for (const g of groups) saved.set(g.key, { x: g.x, y: g.y, r: g.r });
+  };
+  // Everything moves from where it was to its new place; a first drawing is already there.
+  if (motion && !first) {
+    paintPositions(0);
+    d3.select(viewport).transition().duration(550).ease(d3.easeCubicInOut).tween('place', () => (p) => paintPositions(p)).on('end', save);
+  } else { paintPositions(1); save(); }
+  moveTo(state.graphCam || frameAll(), 0);
+  fitNames();
 
-  // Dragging an item pulls its neighbors along while the layout stays warm.
-  let dragging = false;
-  const drag = d3.drag()
-    .on('start', (ev, n) => { n.fx = n.x; n.fy = n.y; })
-    .on('drag', (ev, n) => {
-      if (!dragging) {
-        dragging = true;
-        svg.classList.add('dragging');
-        hideTip();
-        hover(null);
-        if (motion) simulation.alphaTarget(0.3).restart();
-      }
-      userMoved = true;
-      n.fx = ev.x; n.fy = ev.y;
-      if (!motion) { n.x = ev.x; n.y = ev.y; paintPositions(); }
-    })
-    .on('end', (ev, n) => {
-      n.fx = null; n.fy = null;
-      if (dragging) { simulation.alphaTarget(0); save(); queueDeclutter(); }
-      dragging = false;
-      svg.classList.remove('dragging');
-    });
-  for (const n of sim) d3.select(nodeEls.get(n.id)).datum(n).call(drag);
-
-  // d3 swallows the click that ends a drag or a pan, so a click here is a real one.
+  // d3 swallows the click that ends a pan, so a click here is a real one.
   svg.addEventListener('click', (ev) => {
     const g = ev.target.closest?.('.node');
-    select(g ? g.dataset.id : null, { center: !!g });
+    const group = !g && ev.target.closest?.('[data-group]');
+    if (group) { openGroup(groups.find((x) => x.key === group.dataset.group)); return; }
+    select(g ? g.dataset.id : null, { center: false });
   });
   svg.addEventListener('pointerover', (ev) => {
     const g = ev.target.closest?.('.node');
-    if (!g || dragging) return;
+    if (!g) return;
     const n = byId.get(g.dataset.id);
     hover(n.id);
-    showTip(g, h('b', {}, n.label), h('div', { class: 'faint' }, [GRAPH_KIND_ONE[n.kind], n.project_name].filter(Boolean).join(' · ')),
+    showTip(g, h('b', {}, n.label), h('div', { class: 'faint' }, [GRAPH_KIND_ONE[n.kind], n.place?.subject].filter(Boolean).join(' · ')),
       n.folded ? h('div', { class: 'faint' }, `${fmt.plural(n.folded, 'reference file')} · click to open`) : null);
   });
   svg.addEventListener('pointerout', (ev) => {
     if (ev.target.closest?.('.node') && !ev.relatedTarget?.closest?.('.node')) { hover(null); hideTip(); }
   });
 
-  /** Keep the regions of the items in focus lit while the rest dims. */
-  function lightRegions(ids) {
-    const projects = new Set([...ids].map((id) => byId.get(id)?.project_id).filter(Boolean));
-    for (const r of regions) r.g.classList.toggle('on', projects.has(r.hub.project_id));
-  }
-
   function hover(id) {
+    hovered = id;
+    queueNames();
     svg.classList.toggle('hovering', !!id);
     for (const g of nodeLayer.querySelectorAll('.hot')) g.classList.remove('hot', 'pointed');
     for (const { el } of edgeEls) el.classList.remove('hot');
-    if (!id) { lightRegions(selected ? [selected, ...neighbors.get(selected)] : []); return; }
+    if (!id) return;
     nodeEls.get(id)?.classList.add('hot', 'pointed');
     for (const m of neighbors.get(id) || []) nodeEls.get(m)?.classList.add('hot');
-    for (const { l, el } of edgeEls) if (l.e.source === id || l.e.target === id) el.classList.add('hot');
-    lightRegions([id, ...neighbors.get(id)]);
+    for (const { e, el } of edgeEls) if (e.source === id || e.target === id) el.classList.add('hot');
   }
 
-  let selected = null;
   let matches = new Set();
   function select(id, { center = false } = {}) {
-    // Folded or unconnected items, and opening or closing a skill, need a redraw.
+    // Folded items, and opening or closing a skill, need a redraw.
     if (id && !byId.has(id) && revealable(id)) { focusOn(id); return; }
     if (id && !byId.has(id)) id = null;
     if (folding && familyOf(id) !== open) { focusOn(id); return; }
     selected = id;
+    queueNames();
     setNav({ set: { sel: selected || '' }, push: false });
     svg.classList.toggle('focusing', !!selected);
+    for (const g of groups) g.circle.classList.remove('on');
     for (const g of nodeEls.values()) g.classList.remove('on', 'sel');
-    for (const { l, el } of edgeEls) el.classList.toggle('on', !!selected && (l.e.source === selected || l.e.target === selected));
-    lightRegions(selected ? [selected, ...neighbors.get(selected)] : []);
+    for (const { e, el } of edgeEls) el.classList.toggle('on', !!selected && (e.source === selected || e.target === selected));
     if (selected) {
       nodeEls.get(selected).classList.add('on', 'sel');
       for (const m of neighbors.get(selected)) nodeEls.get(m)?.classList.add('on');
       if (center) centerOn(selected);
-    }
+    } else if (state.graphGlided) { state.graphCam = null; state.graphGlided = false; moveTo(frameAll()); }
     side.replaceChildren(...(selected ? detailPanel(byId.get(selected)) : summaryPanel()).filter(Boolean));
   }
 
-  const matchesText = (n, text) => [n.label, n.name, n.description, n.path, n.project_name].some((x) => String(x || '').toLowerCase().includes(text));
+  /** Zoom to a project or a subject and list what it holds. */
+  function openGroup(g) {
+    if (selected) { selected = null; setNav({ set: { sel: '' }, push: false }); svg.classList.remove('focusing'); for (const el of nodeEls.values()) el.classList.remove('on', 'sel'); for (const { el } of edgeEls) el.classList.remove('on'); }
+    for (const x of groups) x.circle.classList.toggle('on', x === g);
+    glide(frameOf([g], 2.2, 40));
+    side.replaceChildren(...groupPanel(g).filter(Boolean));
+  }
+
+  const matchesText = (n, text) => [n.label, n.name, n.description, n.path, n.project_name, n.place?.subject].some((x) => String(x || '').toLowerCase().includes(text));
   function search(q) {
     const text = String(q || '').toLowerCase();
-    matches = new Set(text ? sim.filter((n) => matchesText(n, text)).map((n) => n.id) : []);
+    matches = new Set(text ? items.filter((n) => matchesText(n, text)).map((n) => n.id) : []);
     svg.classList.toggle('searching', !!text);
     for (const [id, g] of nodeEls) g.classList.toggle('match', matches.has(id));
     return matches;
   }
 
-  /** A button to an item: drawn ones are selected in place; folded or unconnected ones are brought in. */
+  /** A button to an item: drawn ones are selected in place; folded ones are brought in. */
   function itemButton(n, extra) {
     if (!byId.has(n.id) && !revealable(n.id)) {
       return h('span', { class: 'graph-item hidden-item' }, h('span', { class: `swatch k-${n.kind}` }), h('span', { class: 'graph-item-label' }, n.label), h('span', { class: 'faint' }, 'hidden by a filter'));
@@ -1833,57 +1855,122 @@ function drawGraph({ nodes, edges, all, holder, side, anchors, cam, focus, open,
     return h('button', { type: 'button', class: 'graph-item', 'data-fk': `item:${n.id}`, onclick: () => select(n.id, { center: true }) },
       h('span', { class: `swatch k-${n.kind}` }), h('span', { class: 'graph-item-label' }, n.label), extra ? h('span', { class: 'faint' }, extra) : null);
   }
+  const closeButton = () => h('button', { type: 'button', class: 'btn icon quiet small', 'aria-label': 'Close details', title: 'Close', 'data-fk': 'graph-close', onclick: () => select(null) }, icon('x'));
+  const regionName = (id) => all.regions.find((r) => r.id === id)?.name || GENERAL_NAME;
+
+  /** Where an item is on the map, why, and the controls to move it. */
+  function placeSection(n) {
+    const p = n.place || {};
+    if (p.withSkill) return h('section', { class: 'graph-place' }, h('h3', {}, 'Place'), h('p', {}, 'Goes with its skill.'));
+    const why = {
+      user: 'You chose this project.',
+      lives: `It lives in ${n.project_name === regionName(p.region) ? 'this project' : `${n.project_name}, part of ${regionName(p.region)}`}.`,
+      claude: p.why ? `Claude's reading: ${p.why.charAt(0).toLowerCase()}${p.why.slice(1).replace(/\.$/, '')}.` : 'Placed by Claude from what it says.',
+      doubt: `${p.why}, so it stays with what works everywhere.`,
+      plugin: 'A plugin skill is never part of a project.',
+      waiting: 'Claude has not read it yet. New and changed items are read once a day.',
+    }[p.basis];
+    const move = async (set) => {
+      try {
+        await act('map_place', { item: n.id, ...set });
+        toast('Place saved');
+        state.graphFollow = n.id;
+        await reloadGraph();
+      } catch (err) { toast(err.message, true); }
+    };
+    const own = p.basis === 'user' ? p.region || GENERAL_REGION : '';
+    const subjects = [...new Set(all.nodes.map((m) => m.place?.subject).filter(Boolean))].sort();
+    const project = h('select', { 'data-fk': 'place-project', onchange: (e) => move({ project: e.target.value }) },
+      h('option', { value: '', selected: own === '' }, 'Automatic'),
+      h('option', { value: GENERAL_REGION, selected: own === GENERAL_REGION }, GENERAL_NAME),
+      all.regions.map((r) => h('option', { value: r.id, selected: own === r.id }, r.name)));
+    const subject = h('input', { type: 'text', list: 'graph-subjects', maxlength: 40, placeholder: p.subject || 'Automatic', value: p.subjectByUser ? p.subject : '', 'data-fk': 'place-subject', onchange: (e) => move({ subject: e.target.value.trim() }) });
+    return h('section', { class: 'graph-place' },
+      h('h3', {}, 'Place'),
+      h('p', {}, h('b', {}, regionName(p.region)), p.subject ? ` › ${p.subject}` : null),
+      why ? h('p', { class: 'muted small-text' }, why) : null,
+      disclose('Move it', h('div', { class: 'graph-move' },
+        h('label', {}, h('span', {}, 'Project'), project),
+        h('label', {}, h('span', {}, 'Subject'), subject),
+        h('datalist', { id: 'graph-subjects' }, subjects.map((x) => h('option', { value: x }))),
+        h('p', { class: 'faint small-text' }, 'This only changes the map: no file is moved. Leave the subject empty to go back to automatic.'))));
+  }
 
   function detailPanel(n) {
     const full = allById.get(n.id) || n;
-    const groups = new Map();
+    const lists = new Map();
     for (const e of all.edges) {
       if (e.source !== n.id && e.target !== n.id) continue;
       const other = allById.get(e.source === n.id ? e.target : e.source);
       if (!other) continue;
-      const outgoing = e.type === 'contains' || e.type === 'belongs' ? e.source === n.id : (e.from ? e.from === n.id : e.source === n.id);
+      const outgoing = e.type === 'contains' ? e.source === n.id : (e.from ? e.from === n.id : e.source === n.id);
       const label = EDGE_READS[e.type][outgoing ? 0 : 1];
-      if (!groups.has(label)) groups.set(label, []);
-      groups.get(label).push({ other, e });
+      if (!lists.has(label)) lists.set(label, []);
+      lists.get(label).push({ other, e });
     }
-    const usage = n.kind === 'project' ? null
-      : n.uses ? `${n.kind === 'skill' ? 'Used' : 'Read'} ${fmt.plural(n.uses, 'time')}${n.lastUsed ? `, last ${fmt.when(n.lastUsed)}` : ''}`
-        : n.kind === 'skill' || n.kind === 'memory' ? `Not ${n.kind === 'skill' ? 'used' : 'read'} since Ouroboros started measuring` : null;
+    const usage = n.uses ? `${n.kind === 'skill' ? 'Used' : 'Read'} ${fmt.plural(n.uses, 'time')}${n.lastUsed ? `, last ${fmt.when(n.lastUsed)}` : ''}`
+      : n.kind === 'skill' || n.kind === 'memory' ? `Not ${n.kind === 'skill' ? 'used' : 'read'} since Ouroboros started measuring` : null;
     const link = knowledgeLink(n);
     return [
-      h('div', { class: 'graph-side-head' },
-        h('h2', {}, n.label),
-        h('button', { type: 'button', class: 'btn icon quiet small', 'aria-label': 'Close details', title: 'Close', 'data-fk': 'graph-close', onclick: () => select(null) }, icon('x'))),
-      h('div', { class: 'graph-tags' }, pill(GRAPH_KIND_ONE[n.kind]), n.memoryType ? pill(n.memoryType) : null, n.learned ? pill('changed by Ouroboros', 'accent') : null,
-        n.kind !== 'project' ? h('span', { class: 'faint' }, n.project_name || 'everywhere') : null),
+      h('div', { class: 'graph-side-head' }, h('h2', {}, n.label), closeButton()),
+      h('div', { class: 'graph-tags' }, pill(GRAPH_KIND_ONE[n.kind]), n.memoryType ? pill(n.memoryType) : null, n.learned ? pill('changed by Ouroboros', 'accent') : null),
       n.path ? h('p', { class: 'mono graph-path' }, n.path) : null,
       full.description ? clampText(full.description) : null,
       usage ? h('p', { class: 'muted small-text' }, usage) : null,
+      placeSection(full),
       full.dangling?.length ? h('div', { class: 'graph-warn' }, icon('alert'), h('div', {}, h('b', {}, 'Broken links: '), full.dangling.map((d) => `[[${d}]]`).join(', '), '. Nothing with that name exists.')) : null,
-      groups.size ? h('div', { class: 'graph-conns' }, [...groups].map(([label, list]) => h('section', {},
+      lists.size ? h('div', { class: 'graph-conns' }, [...lists].map(([label, list]) => h('section', {},
         h('h3', {}, label, h('span', { class: 'n' }, fmt.int(list.length))),
-        h('ul', { class: 'graph-list' }, list.sort((a, b) => a.other.label.localeCompare(b.other.label)).slice(0, 60).map(({ other, e }) => h('li', {},
+        h('ul', { class: 'graph-list' }, list.sort((a, b) => (b.e.sessions || 0) - (a.e.sessions || 0) || a.other.label.localeCompare(b.other.label)).slice(0, 60).map(({ other, e }) => h('li', {},
           itemButton(other, e.type === 'used' ? `${e.sessions} sessions` : e.type === 'similar' ? `${Math.round(e.score * 100)}%` : null)))))))
         : h('p', { class: 'faint' }, 'No connections: nothing links to it, names it or was used with it.'),
       link ? h('p', {}, h('a', { href: link }, 'Show in the Knowledge list')) : null,
     ];
   }
 
+  function groupPanel(g) {
+    const sections = g.level === 'region' ? place.subjects.filter((x) => x.region === g.id).sort((a, b) => b.items.length - a.items.length) : [g];
+    return [
+      h('div', { class: 'graph-side-head' }, h('h2', {}, g.name), closeButton()),
+      h('p', { class: 'muted' }, g.level === 'subject' ? `${fmt.plural(g.items.length, 'item')} in ${regionName(g.region)}`
+        : [fmt.plural(g.items.length, 'item'), g.inside.length ? `includes ${g.inside.join(', ')}` : null].filter(Boolean).join(' · ')),
+      ...sections.map((x) => h('section', { class: 'graph-browse' },
+        g.level === 'region' ? h('h3', {}, x.name, h('span', { class: 'n' }, fmt.int(x.items.length))) : null,
+        h('ul', { class: 'graph-list' }, x.items.map((n) => h('li', {}, itemButton(n)))))),
+    ];
+  }
+
+  /** How current the map is, and the button to update it. */
+  function mapState() {
+    const m = all.map;
+    if (m.running || state.mapPoll) return h('p', { class: 'graph-map muted small-text' }, 'Claude is reading the items…');
+    const button = (label, rebuild, title) => h('button', { type: 'button', class: 'linklike', title, 'data-fk': `map:${rebuild ? 'rebuild' : 'update'}`, onclick: () => updateMapNow(rebuild) }, label);
+    if (m.off) return m.waiting ? h('p', { class: 'graph-map muted small-text' }, `${fmt.plural(m.waiting, 'item')} not read: background reviews are off, so the map is not updated.`) : null;
+    if (m.waiting) return h('p', { class: 'graph-map muted small-text' }, `${fmt.plural(m.waiting, 'item')} not read yet. The map is updated once a day. `, button('Update it now', false, 'Claude reads only what is new or changed'));
+    return h('p', { class: 'graph-map muted small-text' }, m.last?.ts ? `Map checked ${fmt.when(m.last.ts)}. ` : '', button('Rebuild it', true, 'Claude reads every item again and chooses new subjects; your own choices stay'));
+  }
+
   function summaryPanel() {
     const st = all.stats;
-    const lonely = all.nodes.filter((n) => n.kind !== 'project' && !n.degree);
+    const lonely = all.nodes.filter((n) => !n.degree);
     const dangling = all.nodes.filter((n) => n.dangling?.length);
-    const byKind = GRAPH_KINDS.filter(([k]) => k !== 'project').map(([k, label]) => [k, label, all.nodes.filter((n) => n.kind === k).sort((a, b) => (b.degree || 0) - (a.degree || 0) || a.label.localeCompare(b.label))]).filter(([, , l]) => l.length);
+    const doubts = all.nodes.filter((n) => n.place?.basis === 'doubt');
+    const byKind = GRAPH_KINDS.map(([k, label]) => [k, label, all.nodes.filter((n) => n.kind === k).sort((a, b) => (b.degree || 0) - (a.degree || 0) || a.label.localeCompare(b.label))]).filter(([, , l]) => l.length);
     return [
-      h('h2', {}, 'What connects to what'),
-      h('p', { class: 'muted' }, `${fmt.plural(st.items, 'item')} and ${fmt.plural(Object.entries(st.edges).filter(([t]) => t !== 'belongs').reduce((s, [, v]) => s + v, 0), 'connection')}. Each project has its region; what applies everywhere sits in the middle. Bigger circles are used more; a ring marks what Ouroboros wrote or changed; a dashed ring holds a skill's reference files.`),
-      lonelyHidden ? h('p', { class: 'faint small-text' }, `${fmt.plural(lonelyHidden, 'unconnected item')} not drawn. `, h('button', { type: 'button', class: 'linklike', 'data-fk': 'show-lonely', onclick: showLonely }, 'Draw them')) : null,
+      h('h2', {}, 'What Claude knows'),
+      h('p', { class: 'muted' }, `${fmt.plural(st.items, 'item')}, grouped by the project they serve and by subject. Bigger circles are used more; a ring marks what Ouroboros wrote or changed; a dashed ring holds a skill's reference files. Point at an item to see all its connections.`),
+      mapState(),
+      h('ul', { class: 'graph-list' }, groups.filter((g) => g.level === 'region').sort((a, b) => b.items.length - a.items.length).map((g) => h('li', {},
+        h('button', { type: 'button', class: 'graph-item', 'data-fk': g.key, onclick: () => openGroup(g) }, h('span', { class: 'graph-item-label' }, g.name), h('span', { class: 'faint' }, fmt.plural(g.items.length, 'item')))))),
+      doubts.length ? disclose(`Unclear place (${fmt.int(doubts.length)})`,
+        h('p', { class: 'faint small-text' }, 'What Claude read and what the links or the use say do not agree. You can choose the place.'),
+        h('ul', { class: 'graph-list' }, doubts.map((n) => h('li', {}, itemButton(n))))) : null,
       lonely.length ? disclose(`Unconnected (${fmt.int(lonely.length)})`,
         h('p', { class: 'faint small-text' }, 'Nothing links to these, names them or used them with something else. Candidates to link, merge or retire.'),
         h('ul', { class: 'graph-list' }, lonely.map((n) => h('li', {}, itemButton(n))))) : null,
       dangling.length ? disclose(`Broken links (${fmt.int(st.dangling)})`,
         h('ul', { class: 'graph-list' }, dangling.map((n) => h('li', {}, itemButton(n, n.dangling.map((d) => `[[${d}]]`).join(', ')))))) : null,
-      disclose('Browse every item', ...byKind.map(([k, label, list]) => h('section', { class: 'graph-browse' },
+      disclose('Browse every item', ...byKind.map(([, label, list]) => h('section', { class: 'graph-browse' },
         h('h3', {}, label, h('span', { class: 'n' }, fmt.int(list.length))),
         h('ul', { class: 'graph-list' }, list.map((n) => h('li', {}, itemButton(n, n.degree ? fmt.plural(n.degree, 'link') : null))))))),
     ];
@@ -1892,31 +1979,35 @@ function drawGraph({ nodes, edges, all, holder, side, anchors, cam, focus, open,
   const initial = param('sel');
   if (initial && byId.has(initial)) {
     select(initial);
-    // After a redraw that opened a skill, glide there once its files have started to unfold.
-    if (focus) setTimeout(() => { if (svg.isConnected && selected === initial) centerOn(initial); }, motion ? 420 : 0);
+    if (focus || state.graphFollow === initial) centerOn(initial);
+    state.graphFollow = null;
   } else side.replaceChildren(...summaryPanel().filter(Boolean));
   if (param('q')) search(param('q'));
 
   return {
-    stop() { simulation.stop(); svgSel.interrupt(); ro.disconnect(); if (seen || !motion) save(); },
+    stop() { svgSel.interrupt(); d3.select(viewport).interrupt(); ro.disconnect(); save(); },
     search(q) {
       // A search replaces the selection: one highlight at a time.
       if (selected && q) select(null);
       const found = search(q);
       if (found.size === 1) { select([...found][0], { center: true }); return; }
-      // Nothing drawn matches: one folded or unconnected match is brought in.
+      // Nothing drawn matches: one folded match is brought in.
       const text = String(q || '').toLowerCase();
       if (!found.size && text) {
-        const hidden = all.nodes.filter((n) => n.kind !== 'project' && !byId.has(n.id) && revealable(n.id) && matchesText(n, text));
+        const hidden = all.nodes.filter((n) => !byId.has(n.id) && revealable(n.id) && matchesText(n, text));
         if (hidden.length === 1) select(hidden[0].id, { center: true });
       }
     },
   };
 }
 
+/** The name under an item's circle: a CLAUDE.md by its folder, a file without its extension. */
 function shortLabel(n) {
-  const text = n.kind === 'reference' ? n.label.split('/').pop() : n.kind === 'instructions' ? n.label.split('/').slice(-2).join('/') : n.label;
-  return text.length > 28 ? `${text.slice(0, 27)}…` : text;
+  const parts = n.label.split('/').filter((x) => x !== '.claude');
+  const text = n.kind === 'instructions' ? `${parts.length > 2 ? parts.at(-2) : '~'} (${parts.at(-1)})`
+    : n.kind === 'reference' || n.kind === 'rules' ? parts.at(-1).replace(/\.md$/, '')
+      : n.kind === 'memory' ? n.label.replace(/[-_]+/g, ' ') : n.label;
+  return text.length > 26 ? `${text.slice(0, 25).trimEnd()}…` : text;
 }
 
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;

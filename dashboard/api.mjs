@@ -5,11 +5,12 @@
 // `projects` route) and, where it applies, `kind`, `outcome`, `days`, `sort` and `dir`.
 // Nothing is cut silently: `total` always counts every row that matches.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changesetView, fileDisplayName, getChangeset } from '../scripts/changesets.mjs';
 import { getMeta, monthForkSpend, monthSpend, monthStart } from '../scripts/db.mjs';
-import { actsThroughIndex } from '../scripts/maintenance.mjs';
+import { actsThroughIndex, mapRunning } from '../scripts/maintenance.mjs';
 import { loadSettings } from '../scripts/settings.mjs';
 import { storedOptions } from '../scripts/config.mjs';
 import { listInstructionFiles, listMemories, listPluginSkills, listSkills } from '../scripts/inventory.mjs';
@@ -17,6 +18,7 @@ import { claudeDir, dataDir, home, memoryDirFor, normalize, ouroborosDir, projec
 import { inboxCounts, sessionContext } from '../scripts/hook.mjs';
 import { inboxEntries } from '../scripts/inbox.mjs';
 import { buildGraph, focusGraph } from '../scripts/graph.mjs';
+import { mapRows, placeItems, regionsOf } from '../scripts/map.mjs';
 import { knowledgeFiles, knowledgeKind, skillDirOf } from '../scripts/knowledge.mjs';
 import { lineDiff } from '../scripts/textdiff.mjs';
 
@@ -374,16 +376,23 @@ export function createApi(db) {
     for (const r of db.prepare('SELECT DISTINCT file FROM writes').all()) fileProject(r.file);
 
     // Display names: the repository's folder, `~` for the home folder, else the folder
-    // name; names that collide fall back to the path.
+    // name; names that collide fall back to the path. A copy that is gone or lives in the
+    // temporary folder does not take the short name away from the real one.
     const name = (p) => {
       if (!p.dir) return String(p.id).split('-').filter(Boolean).pop() || p.id;
       if (normalize(p.dir) === normalize(home)) return '~';
       return path.basename(p.dir) || p.dir;
     };
     const named = [...list.values()].map((p) => ({ ...p, name: name(p), path: p.dir ? tilde(p.dir) : null }));
-    const seen = new Map();
-    for (const p of named) seen.set(p.name, (seen.get(p.name) || 0) + 1);
-    for (const p of named) if (seen.get(p.name) > 1 && p.path) p.name = p.path;
+    const same = new Map();
+    for (const p of named) same.set(p.name, [...(same.get(p.name) || []), p]);
+    const temp = normalize(os.tmpdir());
+    const passing = (p) => !p.dir || normalize(p.dir).startsWith(`${temp}/`) || !fs.existsSync(p.dir);
+    for (const list of same.values()) {
+      if (list.length < 2) continue;
+      const lasting = list.filter((p) => !passing(p));
+      for (const p of list) if (!(lasting.length === 1 && lasting[0] === p)) p.name = p.path || p.id;
+    }
     const byId = new Map(named.map((p) => [p.id, p]));
     projectCache = {
       sig, byId, byKey, fileProject,
@@ -653,14 +662,16 @@ export function createApi(db) {
   }
 
   // ---------- graph ----------
-  let graphCache = null;
+  const graphCache = new Map();
 
   /**
    * Every knowledge file of the known projects (no sources of truth), every memory and the
-   * plugin skills, with the inventory's project and usage, as one graph (scripts/graph.mjs).
+   * plugin skills, with the inventory's project and usage, as one graph (scripts/graph.mjs),
+   * and the projects as regions of the map (scripts/map.mjs). Nodes still carry their file.
    */
-  function graphData(plugins) {
-    if (graphCache && graphCache.plugins === plugins && Date.now() - graphCache.at < INVENTORY_TTL_MS) return graphCache.data;
+  function knowledge(plugins = 'used') {
+    const cached = graphCache.get(plugins);
+    if (cached && Date.now() - cached.at < INVENTORY_TTL_MS) return cached.data;
     const idx = projects();
     const inv = inventoryData();
     const meta = new Map();
@@ -689,23 +700,77 @@ export function createApi(db) {
       items.push({ ...m, file, kind, label, project_id, project_name, learned: learned.has(id) });
     }
 
+    const slash = (p) => (p ? normalize(p).replace(/\/+$/, '') : null);
+    const known = new Map([...idx.byId.values()].map((p) => [p.id, { id: p.id, dir: slash(p.dir), name: p.name }]));
+    // A CLAUDE.md in a folder that is no repository, and where no session ran, still makes
+    // that folder a project; the home folder and those above it are not one.
+    for (const it of items) {
+      if (it.kind !== 'instructions' || it.scope === 'global' || it.project_id) continue;
+      const own = path.dirname(it.file);
+      const dir = path.basename(own) === '.claude' ? path.dirname(own) : own;
+      if (`${slash(home)}/`.startsWith(`${slash(dir)}/`)) continue;
+      it.project_id = projectKey(dir);
+      it.project_name = known.get(it.project_id)?.name || path.basename(dir);
+      if (!known.has(it.project_id)) known.set(it.project_id, { id: it.project_id, dir: slash(dir), name: it.project_name });
+    }
+    for (const it of items) if (it.project_id && !known.has(it.project_id)) known.set(it.project_id, { id: it.project_id, dir: null, name: it.project_name });
+    const instructed = new Set(items.filter((it) => it.kind === 'instructions' && it.scope !== 'global' && it.project_id).map((it) => it.project_id));
+    const regionMap = regionsOf([...known.values()], instructed, slash(home));
+    const regionOf = (pid) => (regionMap.has(pid) ? regionMap.get(pid) : pid || null);
+
     // Usage per session: skills by name (with or without the plugin prefix), memories by file.
     const skillIds = new Map();
     for (const it of items) if (it.kind === 'skill' && it.name) skillIds.set(String(it.name).toLowerCase(), normalize(it.file));
     for (const it of items) if (it.kind === 'skill' && it.name && !skillIds.has(String(it.name).split(':').pop().toLowerCase())) skillIds.set(String(it.name).split(':').pop().toLowerCase(), normalize(it.file));
     const usage = [];
+    const usesBy = new Map();
+    const sessionRegion = new Map(db.prepare('SELECT id, project FROM sessions').all().map((r) => [r.id, regionOf(idx.idOf(r.project)) || 'home']));
+    const counted = new Set();
     for (const e of db.prepare("SELECT DISTINCT session_id, kind, target FROM events WHERE kind IN ('skill_used','memory_read') AND target IS NOT NULL").all()) {
       const t = String(e.target);
       const id = e.kind === 'memory_read' ? normalize(t) : skillIds.get(t.toLowerCase()) || skillIds.get(t.split(':').pop().toLowerCase());
-      if (id) usage.push({ session: e.session_id, id });
+      if (!id || counted.has(`${e.session_id}|${id}`)) continue;
+      counted.add(`${e.session_id}|${id}`);
+      usage.push({ session: e.session_id, id });
+      const region = sessionRegion.get(e.session_id);
+      if (region) usesBy.set(id, { ...usesBy.get(id), [region]: (usesBy.get(id)?.[region] || 0) + 1 });
     }
-    const data = buildGraph(items, { usage, plugins });
-    for (const n of data.nodes) {
-      if (n.file) n.path = tilde(n.file);
-      delete n.file;
+    for (const it of items) it.usesBy = usesBy.get(normalize(it.file));
+    const graph = buildGraph(items, { usage, plugins });
+    // Regions of the map: every project something here belongs to, with the projects inside it.
+    const regions = new Map();
+    for (const n of graph.nodes) {
+      const region = n.project_id && n.scope !== 'global' ? regionOf(n.project_id) : null;
+      if (!region) continue;
+      if (!regions.has(region)) regions.set(region, { id: region, name: known.get(region)?.name || region, inside: new Set() });
+      if (n.project_id !== region) regions.get(region).inside.add(n.project_name || n.project_id);
     }
-    graphCache = { at: Date.now(), plugins, data };
+    const sessions = {};
+    for (const r of sessionRegion.values()) sessions[r] = (sessions[r] || 0) + 1;
+    const data = { ...graph, regions: [...regions.values()].map((r) => ({ ...r, inside: [...r.inside].sort() })), regionOf, sessions };
+    graphCache.set(plugins, { at: Date.now(), data });
     return data;
+  }
+
+  /** The graph with every item in its place on the map, as the page draws it. */
+  function graphData(plugins) {
+    const { nodes, edges, stats, regions, regionOf } = knowledge(plugins);
+    const rows = mapRows(db);
+    const nameOf = new Map(regions.map((r) => [r.id, r.name]));
+    const places = placeItems({ nodes, edges }, rows, { regionOf, regionName: (r) => nameOf.get(r) || r, regions: new Set(nameOf.keys()) });
+    let last = null;
+    try { last = JSON.parse(getMeta(db, 'map_result') || 'null'); } catch { /* ignore */ }
+    const opts = storedOptions();
+    return {
+      nodes: nodes.map(({ file, usesBy, ...n }) => ({ ...n, path: tilde(file), place: places.get(n.id) })),
+      edges, stats, regions,
+      map: {
+        // Of what an update reads: the plugin skills shown only on request are not.
+        waiting: knowledge().nodes.filter((n) => !(n.kind === 'reference' && n.parent) && !rows.get(n.id)?.hash).length,
+        running: mapRunning(db), last,
+        off: !!opts && (!opts.learning || !opts.backgroundReview),
+      },
+    };
   }
 
   // ---------- inbox ----------
@@ -1378,5 +1443,6 @@ export function createApi(db) {
    */
   api.inboxKeys = ({ project = null, group = null } = {}, mode = 'approve') =>
     inboxList({ project, group }).filter(mode === 'approve' ? approvable : rejectable).map((e) => e.key);
+  api.knowledge = knowledge;
   return api;
 }

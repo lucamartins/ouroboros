@@ -92,17 +92,18 @@ test('similar wording links unrelated items as a hint; explicit relations are no
   assert.ok(!edge(g, a, d, 'similar'));
 });
 
-test('projects become hubs; focusing keeps a project, what it relates to, and its hub', () => {
+test('focusing keeps a project, what is placed in it on the map, and what they relate to', () => {
   const global = skill('shared-skill', 'Shared.');
   const inP1 = mem('in-p1', 'Uses shared-skill.');
   const inP2 = mem('in-p2', 'Elsewhere.', { project_id: 'p2', project_name: 'other', file: path.join(root, 'projects', 'p2', 'memory', 'in-p2.md') });
-  const g = buildGraph([global, inP1, inP2]);
-  assert.ok(g.nodes.some((n) => n.id === 'project:p1' && n.label === 'app'));
-  assert.ok(g.edges.some((e) => e.type === 'belongs' && e.source === id(inP1) && e.target === 'project:p1'));
+  const placed = skill('placed-skill', 'Serves p1.');
+  const g = buildGraph([global, inP1, inP2, placed]);
+  assert.equal(g.stats.items, 4);
+  g.nodes.find((n) => n.id === id(placed)).place = { region: 'p1' };
   const f = focusGraph(g, 'p1');
   const ids = f.nodes.map((n) => n.id).sort();
-  assert.deepEqual(ids, [id(inP1), id(global), 'project:p1'].sort());
-  assert.equal(f.stats.items, 2);
+  assert.deepEqual(ids, [id(inP1), id(global), id(placed)].sort());
+  assert.equal(f.stats.items, 3);
   assert.ok(f.edges.every((e) => ids.includes(e.source) && ids.includes(e.target)));
 });
 

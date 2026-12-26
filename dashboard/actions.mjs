@@ -1,7 +1,11 @@
 // Write actions available from the dashboard (POST /api/action). Every write goes through
 // the curator or inbox.mjs, so it lands in the ledger and is undoable.
 import { confirm, forget, pin, undo } from '../scripts/curator.mjs';
+import { spawnWorker } from '../scripts/hook.mjs';
+import { dataDir } from '../scripts/paths.mjs';
+import { mapRunning } from '../scripts/maintenance.mjs';
 import * as inbox from '../scripts/inbox.mjs';
+import { GENERAL, setPlace } from '../scripts/map.mjs';
 
 /** Bulk decisions apply to at most this many entries per request. */
 const MAX_BULK = 2000;
@@ -99,6 +103,21 @@ export async function runAction(db, action, id, api) {
       // An approval of something saved meanwhile is settled (already saved); the others still wait.
       const already = count('duplicate');
       return { status: 'done', total: results.length, saved, rejected, already, other: results.length - saved - rejected - already };
+    }
+    // The knowledge map: read what is waiting (or everything again), in a process of its own.
+    case 'map_update':
+      if (mapRunning(db)) return { status: 'running' };
+      spawnWorker(['--map', ...(id === 'rebuild' ? ['--rebuild'] : []), '--data', dataDir()]);
+      return { status: 'started' };
+    case 'map_place': {
+      const { item, project, subject } = id && typeof id === 'object' ? id : {};
+      const { nodes, regions } = api.knowledge();
+      const text = (x) => x === undefined || typeof x === 'string';
+      if (!text(project) || !text(subject)) return { status: 'invalid' };
+      if (!nodes.some((n) => n.id === item) && !api.knowledge('all').nodes.some((n) => n.id === item)) return { status: 'not_found' };
+      if (project && project !== GENERAL && !regions.some((r) => r.id === project)) return { status: 'invalid', reason: 'no such project on the map' };
+      setPlace(db, item, { project, subject });
+      return { status: 'placed' };
     }
     default: return null;
   }

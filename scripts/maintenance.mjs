@@ -4,13 +4,15 @@
 import path from 'node:path';
 import { options } from './config.mjs';
 import { forget, indexEntriesIn, reconcile } from './curator.mjs';
-import { logError, monthSpend, setMeta } from './db.mjs';
+import { getMeta, logError, monthSpend, setMeta } from './db.mjs';
 import { loadSettings } from './settings.mjs';
 
 const DAY = 86_400_000;
 // A little under the hook's own threshold (hook.MAINTENANCE_EVERY_MS, 20 h): a session that
 // starts right at it must not find the previous run a few seconds too recent.
 const MIN_INTERVAL = 19 * 60 * 60 * 1000;
+/** A map update that has not finished after this long is taken as dead. */
+export const MAP_RUNNING_MS = 11 * 60 * 1000;
 const KEEP_CONFIDENCE = 0.7; // unused learnings at or above this are kept
 const TARGET_RATIO = 0.7; // consolidate down to 70% of a budget
 
@@ -100,6 +102,27 @@ export async function consolidate(db, settings, opts) {
   return report;
 }
 
+/** Whether a map update is running now. */
+export const mapRunning = (db, now = Date.now()) => now - (Number(getMeta(db, 'map_running')) || 0) < MAP_RUNNING_MS;
+
+/** Read what is new or changed for the knowledge map (map.mjs), one process at a time. */
+export async function refreshMap(db, { rebuild = false } = {}) {
+  const now = Date.now();
+  const taken = db.prepare(`INSERT INTO meta (key, value) VALUES ('map_running', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(meta.value AS INTEGER) < ?`).run(String(now), now - MAP_RUNNING_MS).changes > 0;
+  if (!taken) return { status: 'running' };
+  try {
+    // The dashboard's own view of the knowledge: the map places what the graph draws.
+    const { createApi } = await import('../dashboard/api.mjs');
+    const { updateMap } = await import('./map.mjs');
+    const r = await updateMap(db, createApi(db).knowledge(), { rebuild });
+    setMeta(db, 'map_result', JSON.stringify({ ts: Date.now(), ...r }));
+    return r;
+  } finally {
+    setMeta(db, 'map_running', 0);
+  }
+}
+
 /** Take the run if none started in the last MIN_INTERVAL (atomic: a single statement). */
 function claimRun(db, now) {
   return db.prepare(`
@@ -138,6 +161,9 @@ export async function maintain(db, { force = false, now = Date.now() } = {}) {
     logError(db, 'maintenance:search', err);
   }
   const cons = await consolidate(db, settings, opts);
+  // After the archiving: what left is not read.
+  let map = null;
+  try { map = await refreshMap(db); } catch (err) { logError(db, 'maintenance:map', err); }
   const pruned = pruneEvents(db, now);
   const archived = [...decayed, ...cons.archived];
   db.prepare('INSERT INTO maintenance (ts, kind, detail, archived, merged, cost_usd) VALUES (?, ?, ?, ?, ?, ?)')
@@ -147,5 +173,5 @@ export async function maintain(db, { force = false, now = Date.now() } = {}) {
     ...(cons.archived.length ? [`🧹 archived ${cons.archived.length} to stay within budget: ${cons.archived.slice(0, 5).join('; ')}`] : []),
   ];
   if (lines.length) db.prepare('INSERT INTO notices (ts, session_id, text) VALUES (?, ?, ?)').run(now, 'maintenance', lines.join('\n'));
-  return { status: 'ok', decayed, trimmed: cons.archived, removed: reconciled.removed.map((l) => l.title), restored: reconciled.restored.map((l) => l.title), pruned, tidied, cost: cons.cost + (tidied?.cost || 0) };
+  return { status: 'ok', decayed, trimmed: cons.archived, removed: reconciled.removed.map((l) => l.title), restored: reconciled.restored.map((l) => l.title), pruned, tidied, map, cost: cons.cost + (tidied?.cost || 0) + (map?.cost || 0) };
 }
