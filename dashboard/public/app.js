@@ -915,7 +915,7 @@ async function renderOverview() {
           h('div', { class: 'k' }, 'Reviewer cost this month'),
           h('div', { class: 'v' }, fmt.usd(o.cost.month)),
           o.cost.budget ? meter(o.cost.month, o.cost.budget, { label: 'Monthly budget used' }) : null,
-          h('div', { class: 'd' }, o.cost.budget ? `of ${fmt.usd(o.cost.budget)} monthly budget` : 'budget not reported yet'))));
+          h('div', { class: 'd' }, `${o.cost.budget ? `of ${fmt.usd(o.cost.budget)} monthly budget` : 'budget not reported yet'}${o.cost.forkBudget ? ` · background copies: ${fmt.usd(o.cost.forks)} of ${fmt.usd(o.cost.forkBudget)}` : ''}`))));
   }
 
   const marker = !failed(v) && v.enabledAt ? { day: dayOf(v.enabledAt), label: 'learning on' } : null;
@@ -1975,12 +1975,13 @@ async function renderSystem() {
         h('div', { class: 'head' }, h('span', { class: `dot ${queue.failed ? 'bad' : 'good'}` }), 'Reviewer'),
         h('div', { class: 'big' }, fmt.int(queue.done || 0)),
         h('p', {}, `sessions reviewed · ${fmt.int(queue.skipped || 0)} skipped · ${fmt.int((queue.queued || 0) + (queue.running || 0))} pending · ${fmt.int(queue.failed || 0)} failed`),
-        h('p', { class: 'small faint' }, opts ? `${opts.reviewerModel} · end-of-session ${(opts.backgroundReview ?? opts.measureReview) ? 'on' : 'off'} · in-session ${opts.inloopReview === false ? 'off' : `every ${opts.reviewEveryTurns ?? 10} turns`} · autonomy ${opts.autonomy || 'auto'}` : 'Options are reported at the next session start.')),
+        h('p', { class: 'small faint' }, opts ? `${opts.reviewerModel} · end-of-session ${(opts.backgroundReview ?? opts.measureReview) ? 'on' : 'off'} · ${opts.forkReview ? `background copy every ${opts.forkReviewEverySteps ?? 15} steps or ${opts.reviewEveryTurns ?? 10} turns` : `in-session ${opts.inloopReview === false ? 'off' : `every ${opts.reviewEveryTurns ?? 10} turns`}`} · autonomy ${opts.autonomy || 'auto'}` : 'Options are reported at the next session start.')),
       h('div', { class: 'panel status-card' },
         h('div', { class: 'head' }, h('span', { class: `dot ${c.month.budget && c.month.usd >= c.month.budget ? 'bad' : 'good'}` }), 'Cost this month'),
         h('div', { class: 'big' }, fmt.usd(c.month.usd)),
         c.month.budget ? meter(c.month.usd, c.month.budget, { label: 'Monthly budget used' }) : null,
-        h('p', {}, c.month.budget ? `of ${fmt.usd(c.month.budget)}; reviews pause for the month when it is reached` : 'budget not reported yet')));
+        h('p', {}, c.month.budget ? `of ${fmt.usd(c.month.budget)}; reviews pause for the month when it is reached` : 'budget not reported yet'),
+        c.month.forkBudget ? h('p', { class: 'small faint' }, `Background copies, with a budget of their own: ${fmt.usd(c.month.forkUsd)} of ${fmt.usd(c.month.forkBudget)}`) : null));
   }
 
   // Learning quality: what the knowledge check did, and how you judged it.
@@ -2022,7 +2023,7 @@ async function renderSystem() {
         ...[['Reviews', fmt.int(bgN + (mode.inloop?.n || 0))], ['Billed reviews', fmt.usd(bgUsd)], ['Average per billed review', bgBilled ? fmt.usd(bgUsd / bgBilled) : '—'],
           ['Context per session', `${fmt.int(c.overhead.tokensPerSession)} tok`]].map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))))),
       yieldPanel(c.inloop, 'In-session reviews', 'Each in-session review reads the whole context again (input, cache read and cache write tokens), on your own plan. A low share saved against a high read per review means the cadence costs more than it yields.'),
-      c.fork?.reviews ? yieldPanel(c.fork, 'Background copy reviews', 'Each one runs a read-only copy of the session on its own model, inside the monthly budget. If ten finished reviews save nothing, turn fork_review off.', true) : null,
+      c.fork?.reviews ? yieldPanel(c.fork, 'Background copy reviews', 'Each one runs a read-only copy of the session on its own model, with a monthly budget of its own. If ten finished reviews save nothing, turn fork_review off.', true) : null,
       h('div', { class: 'charts spaced' },
         barChart({ title: 'Billed review cost', data: c.series, value: (d) => d.usd, format: fmt.usd, tip: (d) => [fmt.day(d.day), fmt.plural(d.reviews, 'review')] }),
         barChart({ title: 'Reviews', data: c.series, value: (d) => d.reviews, format: (x) => fmt.int(x), tip: (d) => [fmt.day(d.day)] })),

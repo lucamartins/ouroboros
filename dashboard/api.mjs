@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changesetView, fileDisplayName, getChangeset } from '../scripts/changesets.mjs';
-import { getMeta, monthSpend, monthStart } from '../scripts/db.mjs';
+import { getMeta, monthForkSpend, monthSpend, monthStart } from '../scripts/db.mjs';
 import { actsThroughIndex } from '../scripts/maintenance.mjs';
 import { loadSettings } from '../scripts/settings.mjs';
 import { storedOptions } from '../scripts/config.mjs';
@@ -216,10 +216,18 @@ function beforeAfterVerdict(enabledAt, before, after) {
  * period against the one before it. There is no "before learning" to compare with: then
  * nothing was saved.
  */
+/** Two periods are compared when the smaller average of saved rules is at least this share of the larger. */
+const MIN_RULES_RATIO = 0.67;
+
 function repeatedVerdict(now, previous, unchecked) {
   const n = (x) => x.toLocaleString('en-US');
   const rest = unchecked ? ` ${n(unchecked)} measured ${unchecked === 1 ? 'session was' : 'sessions were'} not checked yet: /ouroboros:backfill repeats.` : '';
   if (!now.turns) return { state: 'waiting', text: `No session of this period has been checked yet.${rest}` };
+  // More rules, more to repeat: the two periods say something about learning only when
+  // about as many rules were saved in both (v0.28 compared a month with 38 rules to one with none).
+  if (previous.turns && (previous.rules < MIN_RULES_RATIO * now.rules || now.rules < MIN_RULES_RATIO * previous.rules)) {
+    return { state: 'waiting', text: `Not compared with the period before: a session began with ${n(Math.round(previous.rules))} saved rules on average then and ${n(Math.round(now.rules))} now, and more rules leave more to repeat.${rest}` };
+  }
   const c = compareArms({ turns: previous.turns, corrections: previous.count }, { turns: now.turns, corrections: now.count });
   if (c.state === 'short') return { ...c, text: `Too few checked turns to compare with the period before: ${n(now.turns)} now, ${n(previous.turns)} then; each side needs at least ${n(MIN_SAMPLE_TURNS)}.${rest}` };
   const range = `95% interval ${per100(c.low)} to ${per100(c.high)}`;
@@ -729,8 +737,13 @@ export function createApi(db) {
         AND session_id NOT IN (SELECT id FROM sessions WHERE control = 1)`;
       const period = (from, to) => {
         const r = db.prepare(`SELECT COUNT(DISTINCT session_id) sessions, COALESCE(SUM(turns_reviewed), 0) turns, COALESCE(SUM(repeats), 0) count ${measured} AND repeats IS NOT NULL`).get(Math.max(from, enabledAt), to);
-        return { ...r, rate: r.turns ? (r.count / r.turns) * 100 : null };
+        // Rules saved when each session began, weighted by its turns.
+        const w = db.prepare(`SELECT COALESCE(session_started_at, ts) t, turns_reviewed n ${measured} AND repeats IS NOT NULL`).all(Math.max(from, enabledAt), to);
+        const at = (t) => created.filter((c) => c < t).length;
+        return { ...r, rate: r.turns ? (r.count / r.turns) * 100 : null, rules: r.turns ? w.reduce((sum, x) => sum + at(x.t) * x.n, 0) / r.turns : 0 };
       };
+      const created = db.prepare(`SELECT MIN(w.ts) t FROM writes w JOIN learnings l ON l.id = w.learning_id
+        WHERE l.status = 'active' AND w.op IN ('create', 'patch') AND w.reverted_at IS NULL AND w.title IS NOT NULL AND w.file NOT LIKE '%MEMORY.md' GROUP BY w.learning_id, w.title`).all().map((x) => x.t);
       const end = Date.now() + 1;
       const now = period(since, end);
       const previous = period(dayStart(2 * days - 1), since);
@@ -840,7 +853,7 @@ export function createApi(db) {
       const contextChars = opts?.learning === false ? 0 : (overheadChars() || 0);
       return {
         days,
-        month: { usd: monthSpend(db), budget: opts?.monthlyBudgetUsd ?? null },
+        month: { usd: monthSpend(db), budget: opts?.monthlyBudgetUsd ?? null, forkUsd: monthForkSpend(db), forkBudget: opts?.forkReview ? opts.forkReviewBudgetUsd ?? null : null },
         byMode,
         series: [...series.values()],
         inloop: yieldOf('inloop'),
@@ -914,7 +927,7 @@ export function createApi(db) {
         misses,
         learned: { ...learned, patchedNative, enabledAt },
         maintenance: db.prepare('SELECT ts, archived, merged, cost_usd FROM maintenance ORDER BY id DESC LIMIT 1').get() || null,
-        cost: { month: monthSpend(db), budget: opts?.monthlyBudgetUsd ?? null, monthStart: monthStart() },
+        cost: { month: monthSpend(db), forks: monthForkSpend(db), forkBudget: opts?.forkReview ? opts.forkReviewBudgetUsd ?? null : null, budget: opts?.monthlyBudgetUsd ?? null, monthStart: monthStart() },
         options: opts,
         series: daily,
       };

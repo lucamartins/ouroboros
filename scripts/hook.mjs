@@ -112,7 +112,10 @@ export const PROTOCOL = `Ouroboros (self-learning) is active. Without being aske
 ${RUBRIC_SHORT} No secrets. After saving, tell the user in one line: "📝 learned: …".`;
 
 /** Added to the protocol with `skill_reminders`: what is saved helps only when it is read. */
-export const USE_PROTOCOL = `Use what was learned: before you start a task or change a kind of file, load every skill that covers it, even if you think you know how to do it. If a skill you used is wrong or misses a step, patch it through \`ouroboros:learn\` before you finish.`;
+export const USE_PROTOCOL = `Use what was learned: before you start a task or change a kind of file, load every skill that covers it, even if you think you know how to do it; when unsure whether one applies, load it. If a skill you used is wrong or misses a step, patch it through \`ouroboros:learn\` before you finish.`;
+
+/** Past conversations are searchable (`scripts/search.mjs`): said in the protocol, or nobody would look. */
+export const SEARCH_PROTOCOL = `Past conversations on this machine are searchable with the \`ouroboros:search\` skill: when the user refers to earlier work ("as we did", "that bug again"), or before you ask them to repeat or decide something they may already have told you, search first.`;
 
 /** Projects listed in ~/.ouroboros/config.json `excludeProjects` are left alone entirely. */
 export function isExcluded(cwd) {
@@ -357,6 +360,7 @@ export function sessionContext(learnedSinceLastSession = '', memories = null) {
     '<ouroboros>',
     PROTOCOL,
     options().skillReminders ? USE_PROTOCOL : '',
+    SEARCH_PROTOCOL,
     lang === 'auto' ? '' : `Write learnings in ${lang === 'pt-BR' ? 'Brazilian Portuguese' : 'English'}.`,
     learnedSinceLastSession ? `\nLearned by the end-of-session review since the last session (already saved):\n${learnedSinceLastSession}` : '',
     memories?.lines.length
@@ -408,18 +412,34 @@ export function spawnWorker(args, env = process.env, script = 'review-worker.mjs
 const FORK_RUNNING_MS = 11 * 60 * 1000;
 
 /**
- * Why a fork review is due at this stop ('periodic', 'tools') or null. Tool calls count
- * as well as user turns: a long stretch of autonomous work teaches as much as a talk.
- * Only the session's own calls: the copy does not see what a subagent did.
- * One fork per session at a time.
+ * Why a fork review is due at this stop ('periodic', 'steps') or null, with the cadence of
+ * Hermes Agent: after `forkReviewEverySteps` steps (model answers, each with its round of
+ * tool calls) or `reviewEveryTurns` turns the user typed. Both count from the last review
+ * or from the last time Claude itself saved something (a skill for the steps, anything for
+ * the turns): then the stretch was already learned from. Only the session's own steps: the
+ * copy does not see what a subagent did. One fork per session at a time.
+ * `readEntries` gives the transcript's entries, or null; it is called only when the
+ * counters say a review may be due.
  */
-export function forkReviewDue(db, s, opts, now) {
+export function forkReviewDue(db, s, opts, now, readEntries = () => null) {
   const last = db.prepare("SELECT ts, payload FROM events WHERE session_id = ? AND kind = 'fork_requested' ORDER BY id DESC LIMIT 1").get(s.id);
   if (last && now - last.ts < FORK_RUNNING_MS && !db.prepare("SELECT 1 FROM reviews WHERE session_id = ? AND mode = 'fork' AND ts >= ?").get(s.id, last.ts)) return null;
-  let toolsBefore = 0;
-  try { toolsBefore = JSON.parse(last?.payload || '{}').own_tool_calls || 0; } catch { /* count from the start */ }
-  if (s.own_tool_calls - toolsBefore >= opts.forkReviewEveryTools) return 'tools';
-  return s.turns - s.turns_at_last_review >= opts.reviewEveryTurns ? 'periodic' : null;
+  let before = {};
+  try { before = JSON.parse(last?.payload || '{}'); } catch { /* count from the start */ }
+  const turns = s.turns - (before.turns || 0);
+  // Every step but the last one of a turn makes at least one tool call, so there are never more steps than this.
+  const atMost = s.own_tool_calls - (before.own_tool_calls || 0) + turns;
+  if (atMost < opts.forkReviewEverySteps && turns < opts.reviewEveryTurns) return null;
+  const entries = readEntries();
+  if (!entries) return atMost >= opts.forkReviewEverySteps ? 'steps' : 'periodic';
+  const saved = db.prepare(`
+    SELECT MAX(w.ts) any, MAX(CASE WHEN l.kind = 'skill' THEN w.ts END) skill FROM writes w LEFT JOIN learnings l ON l.id = w.learning_id
+    WHERE w.session_id = ? AND w.actor IN ('inloop', 'requested')`).get(s.id);
+  const from = last?.ts || 0;
+  const own = entries.slice(Math.min(skipInherited(db, s.id, entries), entries.length)).filter((e) => e && !e.isSidechain).map((e) => ({ e, ts: Date.parse(e.timestamp) || Infinity }));
+  const steps = new Set(own.filter(({ e, ts }) => e.type === 'assistant' && ts > Math.max(from, saved.skill || 0)).map(({ e }) => e.message?.id || e.uuid)).size;
+  if (steps >= opts.forkReviewEverySteps) return 'steps';
+  return own.filter(({ e, ts }) => ts > Math.max(from, saved.any || 0) && isHumanPrompt(e)).length >= opts.reviewEveryTurns ? 'periodic' : null;
 }
 
 /**
@@ -460,6 +480,24 @@ export function inboxCount(db, project) {
   return inboxCounts(db, project).total;
 }
 
+/**
+ * What the background copies of this session saved and the user was not told yet. The
+ * user sees it at the first moment a hook can speak (the end of a turn, the next prompt);
+ * Claude is told with the next prompt, because a skill it loaded may have changed since.
+ */
+function takeNotices(db, sessionId, now, { tell = false } = {}) {
+  const lines = (rows) => [...new Set(rows.flatMap((n) => String(n.text).split('\n')))].join('\n');
+  const mark = (rows, column) => { for (const r of rows) db.prepare(`UPDATE notices SET ${column} = ? WHERE id = ?`).run(now, r.id); };
+  const show = db.prepare('SELECT id, text FROM notices WHERE session_id = ? AND delivered_at IS NULL ORDER BY id').all(sessionId);
+  mark(show, 'delivered_at');
+  const untold = tell ? db.prepare('SELECT id, text FROM notices WHERE session_id = ? AND told_at IS NULL ORDER BY id').all(sessionId) : [];
+  mark(untold, 'told_at');
+  return {
+    message: show.length ? `Ouroboros learned from this session:\n${lines(show)}\n(/ouroboros:undo to revert)` : '',
+    context: untold.length ? `<ouroboros>\nA background review of this conversation saved this (the user was told):\n${lines(untold)}\nIf you loaded one of these skills or files earlier in this conversation, read it again before you rely on it.\n</ouroboros>` : '',
+  };
+}
+
 const handlers = {
   async SessionStart(db, input, now) {
     // v0.18: one key per repository (before: per folder, so worktrees were strangers).
@@ -489,7 +527,7 @@ const handlers = {
       const notices = db.prepare('SELECT id, text FROM notices WHERE delivered_at IS NULL AND (project IS NULL OR project = ?) ORDER BY id')
         .all(projectIdFor(input.cwd));
       if (notices.length) {
-        db.prepare(`UPDATE notices SET delivered_at = ? WHERE id IN (${notices.map(() => '?').join(',')})`).run(now, ...notices.map((n) => n.id));
+        db.prepare(`UPDATE notices SET delivered_at = ?, told_at = ? WHERE id IN (${notices.map(() => '?').join(',')})`).run(now, now, ...notices.map((n) => n.id));
       }
       // Several reviews can report the same thing (a change still waiting): say it once.
       const learnedText = [...new Set(notices.flatMap((n) => String(n.text).split('\n')))].join('\n');
@@ -572,12 +610,22 @@ const handlers = {
       }
     }
     if (resumable) spawnWorker(['--resume-waiting']);
+    // The first index of past conversations is built ahead, so the first search does not
+    // wait for it; daily upkeep keeps it going, before Claude Code removes old transcripts.
+    if (!fs.existsSync(path.join(dataDir(), 'search.db'))) spawnWorker(['index', '--data', dataDir()], process.env, 'search.mjs');
   },
 
   UserPromptSubmit(db, input, now) {
     ensureSession(db, input, now);
     db.prepare('UPDATE sessions SET turns = turns + 1, turn_tool_calls = 0 WHERE id = ?').run(input.session_id);
     addEvent(db, input, now, 'turn');
+    const { message, context } = takeNotices(db, input.session_id, now, { tell: true });
+    if (message || context) {
+      process.stdout.write(JSON.stringify({
+        ...(message ? { systemMessage: message } : {}),
+        ...(context ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: context } } : {}),
+      }));
+    }
   },
 
   UserPromptExpansion(db, input, now) {
@@ -686,12 +734,16 @@ const handlers = {
     // does not wait for background subagents to finish: nothing is asked of the session,
     // and one that orchestrates them almost never stops without some still running.
     if (opts.forkReview) {
-      if (!opts.learning || input.stop_hook_active || input.agent_id || s.control) return;
-      const due = forkReviewDue(db, s, opts, now);
-      if (!due) return;
+      if (!opts.learning || input.agent_id || s.control) return;
+      const { message } = takeNotices(db, input.session_id, now);
+      if (message) process.stdout.write(JSON.stringify({ systemMessage: message }));
+      if (input.stop_hook_active) return;
       let entries = null;
-      try { entries = input.transcript_path ? readTranscript(input.transcript_path) : null; } catch { /* unreadable: trust the counter */ }
-      if (due === 'periodic' && entries && !typedTurnsReached(db, input.session_id, s, entries, opts.reviewEveryTurns)) return;
+      const due = forkReviewDue(db, s, opts, now, () => {
+        try { entries = input.transcript_path ? readTranscript(input.transcript_path) : null; } catch { /* unreadable: trust the counters */ }
+        return entries;
+      });
+      if (!due) return;
       db.prepare('UPDATE sessions SET turns_at_last_review = turns, review_requested_line = COALESCE(?, review_requested_line) WHERE id = ?').run(entries?.length ?? null, input.session_id);
       addEvent(db, input, now, 'fork_requested', due, { own_tool_calls: s.own_tool_calls, tool_calls: s.tool_calls, turns: s.turns });
       spawnWorker(['--session', input.session_id, '--trigger', due], process.env, 'fork-review.mjs');

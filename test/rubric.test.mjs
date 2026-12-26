@@ -38,7 +38,9 @@ test('appendToSection adds under a heading, under a bold topic, or at the end', 
   assert.equal(appendToSection(md, 'deploy', 'Use the script.'), '# T\n\n## Deploy\n\nZip with Python.\nUse the script.\n\n## Tests\n\nRun them.\n');
   const bullets = '- **Stripe**: keys per tenant.\n  more.\n- **Email**: Resend.\n';
   assert.equal(appendToSection(bullets, 'Stripe', 'Check webhooks first.'), '- **Stripe**: keys per tenant.\n  more.\n- Check webhooks first.\n- **Email**: Resend.\n');
-  assert.equal(appendToSection('a\n', 'nowhere', 'b'), 'a\nb\n');
+  assert.equal(appendToSection('a\n', '', 'b'), 'a\nb\n');
+  // A section the file does not have yet comes with its heading (until v0.29 the text landed in the last section).
+  assert.equal(appendToSection('# T\n\n## Tests\n\nRun.\n', 'CLAUDE.md files', '- Short.'), '# T\n\n## Tests\n\nRun.\n\n## CLAUDE.md files\n\n- Short.\n');
 });
 
 test('corrections and changes to a file a person wrote (rules, CLAUDE.md, their skills) always wait for approval', () => {

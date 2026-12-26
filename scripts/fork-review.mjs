@@ -1,4 +1,4 @@
-// Full-context background review (prototype, option `fork_review`). A copy of the running
+// Full-context background review (option `fork_review`). A copy of the running
 // conversation (`claude -p --resume <id> --fork-session`), on the session's own model,
 // reviews the stretch since the last review while the user goes on working. It sees what
 // the digest leaves out (tool results, the skills as they were loaded) and, because it
@@ -9,70 +9,26 @@
 // refused) and three read tools allowed. It answers with proposals; this process writes
 // them through the curator (secret filter, validation, ledger, undo).
 //
-//   node fork-review.mjs --session <id> [--trigger periodic|tools] [--from <line>] [--data <dir>]
+//   node fork-review.mjs --session <id> [--trigger periodic|steps] [--from <line>] [--data <dir>]
 //   node fork-review.mjs --session <id> --transcript <file> --cwd <dir> --dry-run
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { options } from './config.mjs';
+import { fileDisplayName } from './changesets.mjs';
 import { apply } from './curator.mjs';
-import { logError, monthSpend, openDb } from './db.mjs';
+import { logError, monthForkSpend, openDb } from './db.mjs';
 import { memoryDirFor, projectIdFor, skillNameFromPath } from './paths.mjs';
 import { recordRepeat } from './repeats.mjs';
 import { applyLearnings, claudeCommand, insertReview, isAnchored, recordedAutonomy, recordMiss, reviewerEnv, usageOf } from './review-worker.mjs';
-import { destinationsText } from './router.mjs';
-import { rubricText } from './rubric.mjs';
+import { forkPrompt, MAX_ITEMS } from './review-prompt.mjs';
 import { sessionStateText } from './session-state.mjs';
 import { buildDigest, contextTokens, isHumanPrompt, readTranscript } from './transcript.mjs';
 
 const TIMEOUT_MS = 10 * 60 * 1000;
-const PER_REVIEW_BUDGET_USD = 3;
-const MAX_ITEMS = 5;
+const PER_REVIEW_BUDGET_USD = 5; // a cold cache (a session open since before an update) takes up to 3
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
-
-export function forkPrompt({ since = '', state = '', memoryDir = '', lang = options().learningLanguage } = {}) {
-  const language = lang === 'auto' ? 'the language the user writes in' : lang === 'pt-BR' ? 'Brazilian Portuguese' : 'English';
-  return `[Ouroboros background review] This is a copy of the conversation above, made to learn from it. The user is not reading it and the real session goes on elsewhere: do not continue the task, do not answer the user. Only Read, Grep and Glob work here; everything else is refused. Your last message is parsed by a program.
-
-Review ${since ? `the stretch that starts at the user message beginning with ${JSON.stringify(since)}` : 'the whole conversation'} and improve what future sessions will read. You did this work, so you know what the files say, what failed and what finally worked.
-
-Look for, in this order:
-1. A skill, rule or memory that was in use here and turned out wrong, incomplete or misleading. Fix the sentence that misled.
-2. The user correcting your approach, workflow, format or tone, or showing frustration. The lesson belongs in the skill that governs that kind of task, as an explicit step or pitfall.
-3. A working path that took several attempts to find, and that a future session would have to find again.
-4. The user having to repeat something already written in a skill, rule, memory or CLAUDE.md. Report it in "repeated"; propose an item only if the text itself can be made clearer, or is contradicted somewhere else.
-
-Work actively: open the files that own these topics before concluding there is nothing. But when the stretch really taught nothing durable, an empty list is the right answer; never fill it with noise.
-
-Before you propose a change:
-- Read the target file now, in this review. What the conversation shows of it may be old. "old" must be an exact fragment that occurs once in it.
-- Grep the other skills, rules and memories for the same topic. If another file says the opposite, propose the correction of that file too.
-- A fact about code, configuration or infrastructure must match the source file: open it. If it can be read from the repository, it is not worth saving.
-- State a general rule and one clause of why, in the style of the file. No dates, issue numbers or story of this session.
-
-What is worth keeping (every rule must hold):
-${rubricText()}
-
-Where it belongs (first that fits):
-${destinationsText()}
-Project memories live in ${memoryDir || 'the auto-memory directory'}.
-${state ? `\n${state}\n` : ''}
-Finish with one JSON block and nothing after it:
-\`\`\`json
-{
-  "items": [
-    { "op": "patch", "target": "<absolute path>", "old": "<exact text>", "new": "<replacement>", "title": "<what was learned>", "why": "<what happened here that taught it>", "quote": "<verbatim words of the user behind it, or empty>", "confidence": 0.8 },
-    { "op": "patch", "target": "<absolute path>", "section": "<existing heading>", "append": "<new line>", "title": "…", "why": "…", "quote": "…", "confidence": 0.8 },
-    { "op": "create", "kind": "memory", "memory_type": "feedback|project|reference", "title": "…", "description": "<one line>", "body": "<fact, **Why:**, **How to apply:**>", "why": "…", "quote": "…", "confidence": 0.7 },
-    { "op": "create", "kind": "preference", "topic": "<one or two words>", "text": "<one sentence>", "why": "…", "quote": "…", "confidence": 0.7 },
-    { "op": "create", "kind": "skill", "scope": "global|project", "name": "<kebab-case class of task>", "title": "…", "description": "<when to use it, at most 250 characters>", "body": "<steps and pitfalls>", "why": "…", "quote": "…", "confidence": 0.7 }
-  ],
-  "repeated": [ { "file": "<absolute path that already says it>", "quote": "<the user's words>", "loaded": true } ]
-}
-\`\`\`
-"loaded" says whether that file was in this conversation's context before the user had to repeat it. At most ${MAX_ITEMS} items, the most valuable first. Write what is saved in ${language}; an edit to an existing file follows that file's language.`;
-}
 
 /** The JSON block that ends the fork's answer, or null. */
 export function parseForkAnswer(text) {
@@ -166,7 +122,7 @@ export async function saveItems(db, session, reviewId, items, opts, userTurns) {
   }
   if (owned.length) await applyLearnings(db, session, reviewId, owned, opts, { userTurns });
   const said = results.filter((r) => ['created', 'patched', 'queued'].includes(r?.status))
-    .map((r) => (r.status === 'queued' ? `⏳ waiting for approval: ${r.title}` : `📝 ${r.status === 'created' ? 'learned' : 'updated'}: ${r.title}`));
+    .map((r) => (r.status === 'queued' ? `⏳ waiting for approval: ${r.title}` : `📝 ${r.status === 'created' ? 'learned' : `updated ${fileDisplayName(r.path)}`}: ${r.title}`));
   if (said.length) db.prepare('INSERT INTO notices (ts, session_id, project, text) VALUES (?, ?, ?, ?)').run(Date.now(), session.id, session.project, said.join('\n'));
   return results;
 }
@@ -210,25 +166,23 @@ export async function forkReview(db, sessionId, { trigger = 'periodic', from = n
   const entries = readTranscript(session.transcript_path);
   const { model, effort, version } = sessionModel(entries);
   const base = { sessionId, mode: 'fork', trigger, model, sessionStartedAt: session.started_at };
-  if (monthSpend(db) >= opts.monthlyBudgetUsd) {
-    insertReview(db, { ...base, status: 'skipped', detail: 'monthly budget reached' });
+  if (monthForkSpend(db) >= opts.forkReviewBudgetUsd) {
+    insertReview(db, { ...base, status: 'skipped', detail: 'monthly budget of background copy reviews reached' });
     return 'budget';
   }
   // A session open since before an update runs the older version, whose prefix is another
-  // one: the copy would write the whole context to the cache again (US$ 1.70 measured,
-  // against 0.46). The cursor stays: the end-of-session review reads the stretch.
+  // one: its first copy writes the whole context to the cache again (US$ 1.80 to 2.70
+  // measured, against 0.30 to 0.70), the next ones read what that one wrote. v0.28 skipped
+  // them all, and long sessions, which teach the most, are the ones that outlive an update.
   const installed = version && installedVersion();
-  if (installed && installed !== version) {
-    insertReview(db, { ...base, status: 'skipped', detail: `the session runs Claude Code ${version} and ${installed} is installed: the copy could not use its prompt cache` });
-    return 'version';
-  }
+  const cold = installed && installed !== version ? `; cold cache: the session runs Claude Code ${version}, the copy ${installed}` : '';
   const start = from ?? session.review_cursor ?? 0;
   const digest = buildDigest(entries, { fromLine: start });
   const started = Date.now();
   let answer;
   try {
     answer = await runFork({
-      prompt: forkPrompt({ since: stretchStart(entries, start), state: sessionStateText(db, sessionId, { audience: 'claude' }), memoryDir: memoryDirFor({ cwd: session.cwd }) }),
+      prompt: forkPrompt({ lang: opts.learningLanguage, since: stretchStart(entries, start), state: sessionStateText(db, sessionId, { audience: 'claude' }), memoryDir: memoryDirFor({ cwd: session.cwd }) }),
       cwd: session.cwd, sessionId, model, effort,
     });
   } catch (err) {
@@ -239,14 +193,17 @@ export async function forkReview(db, sessionId, { trigger = 'periodic', from = n
   }
   const reviewId = insertReview(db, {
     ...base, status: 'ok', turns: digest.humanTurns, usage: forkUsage(answer.result, readTranscript(session.transcript_path)), durationMs: Date.now() - started,
-    detail: `context ${contextTokens(entries)}; repeated: ${answer.repeated.length} (${answer.repeated.filter((r) => r.loaded).length} with the rule loaded)`,
+    detail: `context ${contextTokens(entries)}; repeated: ${answer.repeated.length} (${answer.repeated.filter((r) => r.loaded).length} with the rule loaded)${cold}`,
   });
   const results = await saveItems(db, session, reviewId, answer.items, opts, digest.userTurns);
   for (const r of answer.repeated) {
     recordRepeat(db, session, { learningId: recordMiss(db, session, savedName(r.file), reviewId), file: r.file, quote: r.quote, loaded: typeof r.loaded === 'boolean' ? r.loaded : null, source: 'fork', reviewId });
   }
   const n = (s) => results.filter((r) => r?.status === s).length;
-  db.prepare('UPDATE reviews SET learned = ?, patched = ? WHERE id = ?').run(n('created'), n('patched'), reviewId);
+  // Why a proposal was not written is kept: a refusal nobody sees looks like a review that found nothing.
+  const refused = results.filter((r) => !['created', 'patched', 'queued', 'has_owner'].includes(r?.status)).map((r) => `${r?.title || '(untitled)'}: ${r?.reason || r?.status}`);
+  db.prepare("UPDATE reviews SET learned = ?, patched = ?, detail = detail || ? WHERE id = ?")
+    .run(n('created'), n('patched'), refused.length ? `; not saved: ${refused.join(' | ').slice(0, 1500)}` : '', reviewId);
   db.prepare('UPDATE sessions SET review_cursor = MAX(COALESCE(review_cursor, 0), ?) WHERE id = ?').run(entries.length, sessionId);
   return 'ok';
 }
@@ -270,7 +227,7 @@ async function dryRun(args) {
   const started = Date.now();
   const report = { session: args.session, project: projectIdFor(args.cwd), model, effort, context: contextTokens(entries) };
   try {
-    const a = await runFork({ prompt: forkPrompt({ since: stretchStart(entries, from), memoryDir: memoryDirFor({ cwd: args.cwd }) }), cwd: args.cwd, sessionId: args.session, model, effort });
+    const a = await runFork({ prompt: forkPrompt({ lang: options().learningLanguage, since: stretchStart(entries, from), memoryDir: memoryDirFor({ cwd: args.cwd }) }), cwd: args.cwd, sessionId: args.session, model, effort });
     const { userTurns } = buildDigest(entries, { fromLine: from });
     Object.assign(report, { usage: forkUsage(a.result, entries), steps: a.result.num_turns, items: a.items.map((i) => ({ ...i, anchored: isAnchored(evidenceOf(i, userTurns), userTurns) })), repeated: a.repeated });
   } catch (err) {

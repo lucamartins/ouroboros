@@ -1,5 +1,5 @@
 // v0.28: the skill reminder sees what the shell writes, the background copy runs while
-// subagents do and skips a session on another Claude Code version, and saved rules the
+// subagents do, and saved rules the
 // user had to repeat are the figure that judges learning.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -108,24 +108,21 @@ test('the background copy starts while subagents run; only the session’s own c
   hook('PostToolUse', { tool_name: 'Read', tool_input: {}, agent_id: 'sub' });
   hook('PostToolUse', { tool_name: 'Read', tool_input: {} });
   assert.deepEqual({ ...db.prepare("SELECT tool_calls, own_tool_calls FROM sessions WHERE id = 's1'").get() }, { tool_calls: 2, own_tool_calls: 1 });
-  db.exec("UPDATE sessions SET own_tool_calls = 100 WHERE id = 's1'");
+  fs.appendFileSync(t, `${Array.from({ length: 15 }, (_, i) => JSON.stringify({ type: 'assistant', uuid: `x${i}`, message: { id: `x${i}`, model: 'claude-opus-5-6', role: 'assistant', content: [] } })).join('\n')}\n`);
+  db.exec("UPDATE sessions SET own_tool_calls = 15 WHERE id = 's1'");
   stop();
-  assert.deepEqual(requested(), ['tools']);
+  assert.deepEqual(requested(), ['steps']);
   // Let the detached worker finish before the next test clears the tables.
   const end = Date.now() + 15_000;
   while (!db.prepare("SELECT 1 FROM reviews WHERE mode = 'fork'").get() && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   assert.equal(db.prepare("SELECT status FROM reviews WHERE mode = 'fork'").get().status, 'ok');
 });
 
-test('a session on another Claude Code version is left to the end-of-session review', async () => {
+test('a session on another Claude Code version is reviewed too, and its cold cache noted', async () => {
   fake('fake-fork.mjs');
   session('s2', { transcript_path: transcript('t2', 2, '2.1.354') });
-  assert.equal(await fork.forkReview(db, 's2'), 'version');
-  const r = db.prepare("SELECT status, detail, cost_usd FROM reviews WHERE mode = 'fork'").get();
-  assert.equal(r.status, 'skipped');
-  assert.match(r.detail, /2\.1\.354.*2\.1\.358/);
-  assert.equal(r.cost_usd, 0);
-  assert.equal(db.prepare("SELECT review_cursor c FROM sessions WHERE id = 's2'").get().c || 0, 0);
+  assert.equal(await fork.forkReview(db, 's2'), 'ok');
+  assert.match(db.prepare("SELECT detail FROM reviews WHERE mode = 'fork'").get().detail, /cold cache.*2\.1\.354.*2\.1\.358/);
 });
 
 /** A learning with one ledger entry per title. */
@@ -152,7 +149,7 @@ test('only rules saved before the session, still active, count as repeated', asy
   rule('l4', ['Late lint'], now);
   const s = session('r1', { started_at: now - DAY });
   assert.deepEqual(repeats.rulesBefore(db, s).map((r) => r.title).sort(), ['Update the changelog page', 'Use pnpm']);
-  const id = measured(s, ['de novo, a página SAYS:changelog', 'this screen is crowded', 'SAYS:lint']);
+  const id = measured(s, ['de novo, a página SAYS:changelog', 'this screen is crowded', 'SAYS:lint', 'VAGUE SAYS:pnpm']);
   assert.equal(await repeats.checkRepeats(db, s, id, db.prepare('SELECT quote FROM corrections ORDER BY id').all(), { model: 'haiku', trigger: 'session_end' }), 1);
   assert.equal(db.prepare('SELECT repeats n FROM reviews WHERE id = ?').get(id).n, 1);
   const row = db.prepare('SELECT * FROM repeats').get();

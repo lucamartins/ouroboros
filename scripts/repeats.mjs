@@ -22,8 +22,8 @@ export const REPEATS_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['correction', 'rule', 'why'],
-        properties: { correction: { type: 'integer' }, rule: { type: 'integer' }, why: { type: 'string' } },
+        required: ['correction', 'rule', 'asks', 'same', 'why'],
+        properties: { correction: { type: 'integer' }, rule: { type: 'integer' }, asks: { type: 'string' }, same: { type: 'boolean' }, why: { type: 'string' } },
       },
     },
   },
@@ -59,7 +59,7 @@ ${rules.map((r, i) => `R${i + 1}. ${oneLine(r.title, 200)}${r.why ? ` — ${oneL
 Corrections, in the user's words:
 ${corrections.map((c, i) => `C${i + 1}. ${oneLine(c.quote, 400)}`).join('\n')}
 
-For each repeat give the numbers of the correction and of the one rule it repeats, and in "why" a short reason.`;
+For each candidate give the numbers of the correction and of the one rule, in "asks" what the user asks for in this correction, in "same" whether the rule itself already states that very request (true), or only a general principle, a neighbouring topic or a rule for another screen, document or step it could be derived from (false), and in "why" a short reason. Only the true ones count.`;
 }
 
 /**
@@ -91,7 +91,7 @@ export async function findRepeats({ corrections, rules, model }) {
     const correction = corrections[r.correction - 1];
     const rule = rules[r.rule - 1];
     // One rule per correction; numbers that do not exist are ignored.
-    if (!correction || !rule || seen.has(r.correction)) continue;
+    if (!correction || !rule || r.same !== true || seen.has(r.correction)) continue;
     seen.add(r.correction);
     found.push({ correction, rule, why: r.why });
   }

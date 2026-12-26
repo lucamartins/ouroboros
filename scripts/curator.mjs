@@ -15,7 +15,7 @@ import { options } from './config.mjs';
 import { applyChangeset, applyEdits, claimsOf, fileDisplayName, pendingChangeset, queueEdit, rejectChangeset } from './changesets.mjs';
 import { getMeta, logError, openDb, setMetaOnce } from './db.mjs';
 import { listMemories, listMemoriesIn, listSkills, parseFrontmatter } from './inventory.mjs';
-import { knowledgeKind, PATCHABLE } from './knowledge.mjs';
+import { inInstalledPlugin, knowledgeKind, listedSkillPath, PATCHABLE, sameFile } from './knowledge.mjs';
 import { claudeDir, classifyPath, gitRoot, globalInstructionsFile, memoryDirFor, normalize, ouroborosDir, projectIdFor, readKnowledgeFile, repoRoot } from './paths.mjs';
 import { cleanPaths, findOwners, preferenceHome } from './router.mjs';
 import { addObservations, closeObservations, sessionStateText } from './session-state.mjs';
@@ -292,6 +292,7 @@ function normalizeItem(raw, payload) {
   // One spelling of a file target for every check that follows: "~/.claude/CLAUDE.md"
   // names the same file as its absolute path, and must meet the same approval rules.
   if (typeof item.target === 'string' && path.isAbsolute(expandHome(item.target.trim()))) item.target = path.resolve(expandHome(item.target.trim()));
+  if (item.op === 'write_file') return supportFile(item, payload);
   item.op = item.op === 'patch' ? 'patch' : 'create';
   // "profile" is the kind used before global facts moved to the global CLAUDE.md.
   item.kind = ['memory', 'skill', 'global', 'preference'].includes(item.kind) ? item.kind : item.kind === 'profile' ? 'global' : 'memory';
@@ -303,6 +304,81 @@ function normalizeItem(raw, payload) {
   if (item.kind === 'global') return item.op === 'create' ? globalFact(item) : { ...item, kind: 'instructions', scope: 'global' };
   if (item.kind === 'preference' && item.op === 'create') return preference(item);
   return item;
+}
+
+/** Folders of a skill that hold its support files, and what may be written there: text only. */
+const SUPPORT_FILE_RE = /^(?:references?|templates?|scripts|examples|assets)(?:\/[\w][\w.-]*){1,2}$/;
+const SUPPORT_EXT_RE = /\.(?:md|txt|json|ya?ml|toml|csv|sql|kql|graphql|html|css|jsx?|mjs|cjs|tsx?|py|rb|go|sh|ps1)$/i;
+const MAX_SUPPORT_CHARS = 40_000;
+
+/**
+ * A whole support file of a skill (`references/<topic>.md`, `scripts/<check>.py`): depth
+ * a task needs only sometimes, or a script it will need again. `skill` names the skill
+ * (its folder, its SKILL.md or its name) and `file` the path inside it.
+ */
+function supportFile(item, payload) {
+  const projectDir = item.project_dir || payload.cwd || process.cwd();
+  const content = String(item.content ?? '');
+  return {
+    ...item, kind: 'skill', scope: item.scope === 'global' ? 'global' : 'project', projectDir, trigger: payload.trigger || 'manual',
+    confidence: Math.min(0.9, Math.max(0.3, Number(item.confidence) || 0.6)),
+    file: String(item.file || '').trim().replace(/\\/g, '/').replace(/^\.\//, ''),
+    // What the inbox shows and the secret filter reads.
+    content, body: content, title: String(item.title || item.file || '').trim(),
+  };
+}
+
+/** Where a support file goes: { skill: SKILL.md, file } or { error }. */
+function resolveSupportFile(item, settings) {
+  const named = String(item.skill || '').trim();
+  let skill = null;
+  if (path.isAbsolute(expandHome(named))) {
+    const p = path.resolve(expandHome(named));
+    skill = /^skill\.md$/i.test(path.basename(p)) ? p : path.join(p, 'SKILL.md');
+  } else if (named) {
+    skill = skillsInScope(item, settings).find((x) => x.name === named || x.name === `learned-${named}`)?.file || null;
+  }
+  if (!skill || !fs.existsSync(skill)) return { error: `skill not found: ${named || '(none)'}` };
+  if (inInstalledPlugin(skill)) return { error: PLUGIN_FILE };
+  if (!SUPPORT_FILE_RE.test(item.file) || !SUPPORT_EXT_RE.test(item.file)) return { error: `not a support file of a skill: ${item.file || '(none)'} (use references/, templates/, scripts/, examples/ or assets/, and a text file)` };
+  skill = listedSkillPath(skill, item.projectDir);
+  const file = path.join(path.dirname(skill), ...item.file.split('/'));
+  // A link inside the skill's folder must not lead the write out of it.
+  let up = path.dirname(file);
+  while (!fs.existsSync(up)) up = path.dirname(up);
+  const root = fs.realpathSync(path.dirname(skill));
+  const real = fs.realpathSync(up);
+  if (real !== root && !real.startsWith(root + path.sep)) return { error: 'the support file would be written outside the skill' };
+  return { skill, file };
+}
+
+/** Write a support file and make sure SKILL.md points at it: a file nothing names is never read. */
+function writeSupportFile(db, batch, item, settings) {
+  const t = resolveSupportFile(item, settings);
+  if (t.error) return { status: 'rejected', reason: t.error };
+  if (!item.content.trim()) return { status: 'rejected', reason: 'a support file needs its content' };
+  if (item.content.length > MAX_SUPPORT_CHARS) return { status: 'rejected', reason: `the file has ${item.content.length} chars; the limit is ${MAX_SUPPORT_CHARS}` };
+  const before = readOrNull(t.file);
+  const eol = before?.includes('\r\n') ? '\r\n' : '\n';
+  const content = `${item.content.replace(/\r\n/g, '\n').trimEnd()}\n`.replace(/\n/g, eol);
+  if (before === content) return { status: 'rejected', reason: 'the file already says this' };
+  // "Send the whole file" went wrong when most of what was there is gone.
+  if (before !== null && before.length > 1000 && content.length < before.length / 2) return { status: 'rejected', reason: `the new content would drop most of ${item.file}; patch it instead` };
+  const skillText = readOrNull(t.skill);
+  const known = learningForPath(db, t.skill);
+  const id = known?.id || newId();
+  batch.write(t.file, content, { learningId: id, op: 'patch' });
+  if (!skillText.includes(item.file)) {
+    const line = `- \`${item.file}\`: ${String(item.pointer || item.title).replace(/\s+/g, ' ').trim()}`;
+    batch.write(t.skill, appendToSection(skillText, /^#{1,6}\s+references\b/im.test(skillText) ? 'References' : 'Support files', line), { learningId: id, op: 'patch' });
+  }
+  const { data } = parseFrontmatter(skillText);
+  const name = data.name || path.basename(path.dirname(t.skill));
+  upsertLearning(db, {
+    id, kind: 'skill', scope: known?.scope || 'global', name, title: known?.title || name, path: t.skill,
+    confidence: item.confidence, trigger: item.trigger, session: known ? known.origin_session : 'native',
+  });
+  return { status: 'patched', id, kind: 'skill', path: t.file, title: `${name}/${item.file}` };
 }
 
 /** The one sentence a preference or global fact states. */
@@ -422,7 +498,12 @@ function upsertLearning(db, row) {
 }
 
 function learningForPath(db, file) {
-  return db.prepare("SELECT * FROM learnings WHERE lower(path) = lower(?) AND status = 'active' ORDER BY updated_at DESC").get(file);
+  const exact = db.prepare("SELECT * FROM learnings WHERE lower(path) = lower(?) AND status = 'active' ORDER BY updated_at DESC").get(file);
+  if (exact || knowledgeKind(file) !== 'skill') return exact;
+  // The same skill under its other name (a folder linked into the skills directory).
+  const base = path.basename(file).toLowerCase();
+  return db.prepare("SELECT * FROM learnings WHERE kind = 'skill' AND status = 'active' ORDER BY updated_at DESC").all()
+    .find((l) => path.basename(l.path || '').toLowerCase() === base && sameFile(l.path, file));
 }
 
 function createMemory(db, batch, item, settings, payload) {
@@ -547,6 +628,8 @@ export function ownUntouched(db, file) {
   return last.after !== null && last.after === readOrNull(target);
 }
 
+const PLUGIN_FILE = 'it belongs to an installed plugin, whose next update would replace the change: save it where you own the file';
+
 /** Resolve the file a patch targets: learning id, a knowledge file path, or a name. */
 function resolvePatchTarget(db, item, settings, payload) {
   const target = String(item.target || '').trim();
@@ -559,7 +642,8 @@ function resolvePatchTarget(db, item, settings, payload) {
     const file = path.resolve(expandHome(target));
     const kind = knowledgeKind(file);
     if (!PATCHABLE.has(kind)) return { error: 'only memory, skill, rule and CLAUDE.md files can be patched' };
-    return { file, kind };
+    if (inInstalledPlugin(file)) return { error: PLUGIN_FILE };
+    return { file: kind === 'skill' ? listedSkillPath(file, item.projectDir) : file, kind };
   }
   if (item.kind === 'skill') {
     const s = skillsInScope(item, settings).find((x) => x.name === target || x.name === `learned-${target}`);
@@ -573,7 +657,9 @@ function resolvePatchTarget(db, item, settings, payload) {
 /**
  * Add text at the end of a section: a markdown heading (until the next heading of the
  * same or higher level) or a bold bullet ("- **Topic**", until the next sibling bullet).
- * Without a matching section, append at the end of the file.
+ * A section the file does not have yet is created at its end (until v0.29 the text was
+ * added there without its heading, and read as part of whatever came last); without a
+ * `section`, append at the end of the file.
  */
 export function appendToSection(text, section, addition) {
   const add = String(addition || '').trim();
@@ -592,6 +678,10 @@ export function appendToSection(text, section, addition) {
       const b = /^(\s*)[-*]\s+\*\*(.+?)\*\*/.exec(lines[i]);
       if (b && norm(b[2]).startsWith(want)) { start = i; bullet = b[1]; break; }
     }
+  }
+  if (want && start < 0) {
+    const body = text.replace(/\s+$/, '');
+    return `${body}${body ? eol + eol : ''}## ${String(section).replace(/^[#\s]+/, '').trim()}${eol}${eol}${add.replace(/\r?\n/g, eol)}${eol}`;
   }
   let end = lines.length;
   if (start >= 0) {
@@ -732,6 +822,9 @@ export function needsApproval(item, actor, autonomy) {
   // meanwhile as a project memory (`learnMeanwhile`), so approval decides where the
   // rule lives, not whether Claude knows it.
   if (!item.ownFile && item.op === 'patch' && item.target && path.isAbsolute(String(item.target)) && PERSON_WRITTEN.includes(knowledgeKind(item.target))) return true;
+  // A support file is a change to its skill. One that replaces a file, or that later
+  // sessions may run, is looked at first even in a skill Ouroboros created.
+  if (item.op === 'write_file') return autonomy !== 'auto' || !item.ownFile || !!item.replaces || !/\.md$/i.test(item.file);
   // A new procedure written by the end-of-session reviewer: a small model, a digest of
   // the session (which carries tool errors and what the assistant made of tool output)
   // and nobody watching. A skill is instructions later sessions follow, so it gets a look
@@ -797,6 +890,7 @@ function runItem(db, item, settings, payload, actor, { dryRun = false } = {}) {
     db.exec('BEGIN IMMEDIATE');
     let result;
     if (item.op === 'patch') result = patchItem(db, batch, item, settings, payload);
+    else if (item.op === 'write_file') result = writeSupportFile(db, batch, item, settings);
     else if (item.kind === 'preference') result = createPreference(db, batch, item, settings);
     else if (item.kind === 'skill') result = createSkill(db, batch, item, settings);
     else result = createMemory(db, batch, item, settings, payload);
@@ -880,9 +974,15 @@ export function apply(db, payload, { actor = 'manual', autonomy = 'auto', ownerC
     }
     // A patch names its file in one way from here on: a learning id or a skill's name
     // resolves to the same file as its path, and must meet the same approval rules.
-    if (item.op === 'patch' && item.target && !path.isAbsolute(String(item.target))) {
+    // (and a skill reached through its own repository, to the path it is loaded from).
+    if (item.op === 'patch' && item.target && (!path.isAbsolute(String(item.target)) || knowledgeKind(item.target) === 'skill')) {
       const t = resolvePatchTarget(db, item, settings, payload || {});
       if (t?.file) item.target = path.resolve(t.file);
+    }
+    if (item.op === 'write_file') {
+      const t = resolveSupportFile(item, settings);
+      item.ownFile = !t.error && createdByOuroboros(db, t.skill);
+      item.replaces = !t.error && fs.existsSync(t.file);
     }
     // Only code says a rule file or a skill is Ouroboros's own (one it created).
     if (item.op === 'patch' && item.target && path.isAbsolute(String(item.target))) {
@@ -1288,8 +1388,15 @@ export function forget(db, { match }) {
       if (idx !== null) batch.write(indexFile, withoutIndexLine(idx, path.basename(l.path)), { learningId: l.id, op: 'archive' });
     } else {
       const dir = path.dirname(l.path);
-      const others = safeList(dir).filter((f) => f !== 'SKILL.md');
+      // Support files Ouroboros wrote go with the skill; any other file is the user's.
+      const files = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => f !== 'SKILL.md' && !fs.statSync(path.join(dir, f)).isDirectory());
+      const others = files.filter((f) => !db.prepare('SELECT 1 FROM writes WHERE learning_id = ? AND lower(file) = lower(?) AND before IS NULL AND reverted_at IS NULL').get(l.id, path.join(dir, f)));
       if (others.length) throw new Error(`skill folder has other files (${others.join(', ')}); remove it by hand`);
+      for (const f of files) {
+        batch.write(path.join(archiveDir, `${today()}-${l.id}-${path.basename(dir)}-${f.replace(/[\\/]/g, '-')}`), readOrNull(path.join(dir, f)), { learningId: l.id, op: 'archive' });
+        batch.write(path.join(dir, f), null, { learningId: l.id, op: 'archive' });
+        try { if (!fs.readdirSync(path.dirname(path.join(dir, f))).length) fs.rmdirSync(path.dirname(path.join(dir, f))); } catch { /* keep */ }
+      }
       const content = readOrNull(l.path);
       batch.write(path.join(archiveDir, `${today()}-${l.id}-${path.basename(dir)}-SKILL.md`), content, { learningId: l.id, op: 'archive' });
       batch.write(l.path, null, { learningId: l.id, op: 'archive' });
@@ -1391,7 +1498,7 @@ export function reconcile(db, now = Date.now()) {
  * reason. Same project or valid everywhere, within REMOVED_MEMORY_DAYS.
  */
 export function removedBefore(db, item, now = Date.now()) {
-  if (item.op === 'patch') return null;
+  if (item.op !== 'create') return null;
   const probe = `${slug(item.name || item.title || item.prefText || '')} ${item.title || ''} ${item.prefText || ''}`.trim();
   if (probe.length < 8) return null;
   const project = projectIdFor(item.projectDir);

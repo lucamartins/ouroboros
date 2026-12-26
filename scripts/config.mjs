@@ -17,7 +17,8 @@ const DEFAULTS = {
   monthly_budget_usd: 5,
   inloop_review_max_context: 150000,
   fork_review: false,
-  fork_review_every_tools: 100,
+  fork_review_every_steps: 15,
+  fork_review_budget_usd: 200,
   skill_reminders: false,
 };
 
@@ -90,7 +91,10 @@ function parse(raw) {
     inloopReviewMaxContext: Math.max(0, asNumber(raw('inloop_review_max_context'), DEFAULTS.inloop_review_max_context)),
     // Prototype: a background fork of the session replaces the in-session review.
     forkReview: asBool(raw('fork_review'), DEFAULTS.fork_review),
-    forkReviewEveryTools: Math.max(1, asNumber(raw('fork_review_every_tools'), DEFAULTS.fork_review_every_tools)),
+    forkReviewEverySteps: Math.max(1, asNumber(raw('fork_review_every_steps'), DEFAULTS.fork_review_every_steps)),
+    // Its own monthly limit: the copies cost more than everything else together, and must
+    // not stop the end-of-session reviews.
+    forkReviewBudgetUsd: asNumber(raw('fork_review_budget_usd'), DEFAULTS.fork_review_budget_usd),
     skillReminders: asBool(raw('skill_reminders'), DEFAULTS.skill_reminders),
   };
 }
