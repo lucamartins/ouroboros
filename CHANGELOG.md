@@ -2,6 +2,13 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.32.0 — 2026-12-26
+
+A saved rule gets a pointer in the skill that was in use (DESIGN.md §6.6).
+
+- The background copy (`fork_review`) now asks, for each lesson and each rule you had to repeat, which loaded skill the work was running through. When the rule belongs to a skill that was not loaded, it stays there and the loaded skill gets one line pointing to it, at the step where it is needed.
+- On 13 past moments judged blind by two judges, it answered 6 of 9 repeated rules, against 4 before, with no wrong proposal. Giving the review the knowledge map as well did no better, so the review does not get it.
+
 ## 0.31.0 — 2026-12-26
 
 The knowledge graph becomes a map: what each item is about and which project it serves, instead of where its file happens to be (DESIGN.md §9.4).

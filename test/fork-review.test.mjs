@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { forkPrompt } from '../scripts/review-prompt.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = path.join(root, 'test', 'fixtures');
@@ -247,4 +248,11 @@ test('a proposal that is refused leaves its reason in the review', async () => {
   process.env.OUROBOROS_FAKE_FORK = JSON.stringify({ items: [patch({ old: 'not there at all' })] });
   await fork.forkReview(db, 's1');
   assert.match(db.prepare("SELECT detail FROM reviews WHERE mode = 'fork'").get().detail, /not saved: Lint before deploy: the fragment is not in the file/);
+});
+
+test('the copy is asked to point from the loaded skill to the one that owns the rule', () => {
+  const p = forkPrompt();
+  assert.match(p, /which LOADED skill the work was running through/);
+  assert.match(p, /the rule stays there[^.]*and the loaded skill gets a one-line pointer/);
+  assert.ok(p.indexOf('exactly ONE place') < p.indexOf('one-line pointer at the step') && p.indexOf('one-line pointer at the step') < p.indexOf('Do NOT save'), 'with the rules on where a lesson goes');
 });
