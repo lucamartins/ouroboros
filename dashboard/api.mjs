@@ -206,9 +206,27 @@ function beforeAfterVerdict(enabledAt, before, after) {
     return { ...c, text: `Too early to tell: ${parts.join(' and ')}; each side needs at least ${n(MIN_SAMPLE_TURNS)}.` };
   }
   const text = c.state === 'lower' ? `You correct Claude ${Math.abs(c.diff).toFixed(1)} fewer times per 100 turns than before learning turned on (95% interval ${range(c)}).`
-    : c.state === 'higher' ? `You correct Claude ${c.diff.toFixed(1)} more times per 100 turns than before learning turned on (95% interval ${range(c)}). Check Misses: repeated corrections mean a learning is not being used.`
+    : c.state === 'higher' ? `You correct Claude ${c.diff.toFixed(1)} more times per 100 turns than before learning turned on (95% interval ${range(c)}). Check the saved rules you had to repeat: those are the corrections learning should have prevented.`
       : `No difference can be told yet: ${per100(c.diff)} per 100 turns, 95% interval ${range(c)}, which includes zero. More sessions narrow it.`;
   return { ...c, text };
+}
+
+/**
+ * The sentence for the main figure: how often the user had to repeat a saved rule, in this
+ * period against the one before it. There is no "before learning" to compare with: then
+ * nothing was saved.
+ */
+function repeatedVerdict(now, previous, unchecked) {
+  const n = (x) => x.toLocaleString('en-US');
+  const rest = unchecked ? ` ${n(unchecked)} measured ${unchecked === 1 ? 'session was' : 'sessions were'} not checked yet: /ouroboros:backfill repeats.` : '';
+  if (!now.turns) return { state: 'waiting', text: `No session of this period has been checked yet.${rest}` };
+  const c = compareArms({ turns: previous.turns, corrections: previous.count }, { turns: now.turns, corrections: now.count });
+  if (c.state === 'short') return { ...c, text: `Too few checked turns to compare with the period before: ${n(now.turns)} now, ${n(previous.turns)} then; each side needs at least ${n(MIN_SAMPLE_TURNS)}.${rest}` };
+  const range = `95% interval ${per100(c.low)} to ${per100(c.high)}`;
+  const text = c.state === 'lower' ? `You repeat saved rules ${Math.abs(c.diff).toFixed(1)} fewer times per 100 turns than in the period before (${range}).`
+    : c.state === 'higher' ? `You repeat saved rules ${c.diff.toFixed(1)} more times per 100 turns than in the period before (${range}): what is saved is not being used.`
+      : `No difference from the period before can be told yet: ${per100(c.diff)} per 100 turns, ${range}, which includes zero.`;
+  return { ...c, text: text + rest };
 }
 
 /** The same, learning projects against control projects over the same days. */
@@ -699,6 +717,30 @@ export function createApi(db) {
         .sort((a, b) => b.last - a.last || a.name.localeCompare(b.name)) };
     },
 
+    /**
+     * Saved rules the user had to repeat (§9.2). The rate counts one instrument, the check
+     * of each measured session's corrections (`reviews.repeats`); the list also has what the
+     * end-of-session reviewer and the background copy noticed.
+     */
+    repeated(params) {
+      const { days, since } = rangeStart(params, 30);
+      const enabledAt = Number(getMeta(db, 'learning_enabled_at')) || 0;
+      const measured = `FROM reviews WHERE status = 'ok' AND instrument = 'corrections' AND COALESCE(session_started_at, ts) >= ? AND COALESCE(session_started_at, ts) < ?
+        AND session_id NOT IN (SELECT id FROM sessions WHERE control = 1)`;
+      const period = (from, to) => {
+        const r = db.prepare(`SELECT COUNT(DISTINCT session_id) sessions, COALESCE(SUM(turns_reviewed), 0) turns, COALESCE(SUM(repeats), 0) count ${measured} AND repeats IS NOT NULL`).get(Math.max(from, enabledAt), to);
+        return { ...r, rate: r.turns ? (r.count / r.turns) * 100 : null };
+      };
+      const end = Date.now() + 1;
+      const now = period(since, end);
+      const previous = period(dayStart(2 * days - 1), since);
+      const unchecked = db.prepare(`SELECT COUNT(DISTINCT session_id) n ${measured} AND repeats IS NULL`).get(Math.max(since, enabledAt), end).n;
+      const all = db.prepare(`
+        SELECT r.rule, r.file, r.learning_id, COUNT(DISTINCT r.session_id) sessions, MAX(s.started_at) last, r.quote FROM repeats r JOIN sessions s ON s.id = r.session_id
+        WHERE s.started_at >= ? AND s.control IS NOT 1 GROUP BY COALESCE(r.learning_id, lower(r.file)), r.rule ORDER BY sessions DESC, last DESC`).all(since);
+      return { days, now, previous, unchecked, verdict: repeatedVerdict(now, previous, unchecked), total: all.length, rows: all.slice(0, 8).map((r) => ({ ...r, file: tilde(r.file) })) };
+    },
+
     value(params) {
       const { days, since } = rangeStart(params, 90);
       const enabledAt = Number(getMeta(db, 'learning_enabled_at')) || null;
@@ -734,7 +776,7 @@ export function createApi(db) {
         const d = series.get(dayKey(r.t));
         if (d) { d.reviewedTurns += r.turns_reviewed; d.corrections += r.corrections; }
       }
-      for (const r of db.prepare('SELECT s.started_at t FROM candidates c JOIN sessions s ON s.id = c.session_id WHERE c.repeats IS NOT NULL AND s.started_at >= ?').all(since)) {
+      for (const r of db.prepare('SELECT s.started_at t FROM repeats r JOIN sessions s ON s.id = r.session_id WHERE s.started_at >= ?').all(since)) {
         const d = series.get(dayKey(r.t));
         if (d) d.misses++;
       }
@@ -775,22 +817,25 @@ export function createApi(db) {
       // Control sessions get no injection: they do not carry the fixed overhead.
       const sessions = db.prepare('SELECT COUNT(*) n FROM sessions WHERE started_at >= ? AND control IS NOT 1').get(since).n;
       const hits = hitSessions(since).length;
-      // What the periodic in-session reviews yield: each one reads the whole context again.
-      const inloopRows = db.prepare("SELECT status, detail, learned, patched, input_tokens + cache_read_tokens + cache_write_tokens read FROM reviews WHERE mode = 'inloop' AND ts >= ?").all(since);
-      const finished = inloopRows.filter((r) => r.status === 'ok');
-      const skippedWhy = {};
-      for (const r of inloopRows.filter((x) => x.status === 'skipped')) {
-        // The numbers differ per review; the reason does not.
-        const why = String(r.detail || 'no reason recorded').replace(/\d[\d,]*/g, 'N');
-        skippedWhy[why] = (skippedWhy[why] || 0) + 1;
-      }
-      const inloop = {
-        reviews: inloopRows.length,
-        finished: finished.length,
-        failed: inloopRows.filter((r) => r.status === 'failed').length,
-        saved: finished.filter((r) => r.learned + r.patched > 0).length,
-        skipped: Object.entries(skippedWhy).map(([detail, n]) => ({ detail, n })).sort((a, b) => b.n - a.n),
-        avgTokensRead: finished.length ? Math.round(finished.reduce((n, r) => n + r.read, 0) / finished.length) : null,
+      // What the reviews made while a session runs yield: each one reads the whole context again.
+      const yieldOf = (reviewMode) => {
+        const rows = db.prepare("SELECT status, detail, learned, patched, cost_usd, input_tokens + cache_read_tokens + cache_write_tokens read FROM reviews WHERE mode = ? AND ts >= ?").all(reviewMode, since);
+        const finished = rows.filter((r) => r.status === 'ok');
+        const skippedWhy = {};
+        for (const r of rows.filter((x) => x.status === 'skipped')) {
+          // The numbers differ per review; the reason does not.
+          const why = String(r.detail || 'no reason recorded').replace(/\d[\d,]*/g, 'N');
+          skippedWhy[why] = (skippedWhy[why] || 0) + 1;
+        }
+        return {
+          reviews: rows.length,
+          usd: rows.reduce((n, r) => n + r.cost_usd, 0),
+          finished: finished.length,
+          failed: rows.filter((r) => r.status === 'failed').length,
+          saved: finished.filter((r) => r.learned + r.patched > 0).length,
+          skipped: Object.entries(skippedWhy).map(([detail, n]) => ({ detail, n })).sort((a, b) => b.n - a.n),
+          avgTokensRead: finished.length ? Math.round(finished.reduce((n, r) => n + r.read, 0) / finished.length) : null,
+        };
       };
       const contextChars = opts?.learning === false ? 0 : (overheadChars() || 0);
       return {
@@ -798,7 +843,8 @@ export function createApi(db) {
         month: { usd: monthSpend(db), budget: opts?.monthlyBudgetUsd ?? null },
         byMode,
         series: [...series.values()],
-        inloop,
+        inloop: yieldOf('inloop'),
+        fork: yieldOf('fork'),
         overhead: { charsPerSession: contextChars, tokensPerSession: Math.round(contextChars / 4), sessions, tokens: Math.round((contextChars / 4) * sessions) },
         hits,
       };
@@ -821,10 +867,10 @@ export function createApi(db) {
       const candidates = db.prepare(`
         SELECT kind, COUNT(*) n FROM candidates c JOIN sessions s ON s.id = c.session_id
         WHERE s.started_at >= ? GROUP BY kind`).all(since);
-      // Misses in the period: proposals that repeat something already learned.
+      // Misses in the period: saved rules the user had to repeat, whoever noticed.
       const misses = db.prepare(`
-        SELECT COUNT(*) n FROM candidates c JOIN sessions s ON s.id = c.session_id
-        WHERE s.started_at >= ? AND c.repeats IS NOT NULL`).get(since).n;
+        SELECT COUNT(*) n FROM repeats r JOIN sessions s ON s.id = r.session_id
+        WHERE s.started_at >= ?`).get(since).n;
       const recoveries = db.prepare("SELECT COUNT(*) n FROM events WHERE kind = 'recovery' AND ts >= ?").get(since).n;
       const opts = readOptions();
       const learned = Object.fromEntries(db.prepare("SELECT kind, COUNT(*) n FROM learnings WHERE status = 'active' AND origin_session IS NOT 'native' GROUP BY kind").all().map((r) => [r.kind, r.n]));

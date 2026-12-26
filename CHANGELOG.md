@@ -2,6 +2,16 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.28.0 — 2026-12-25
+
+Four days of real use of 0.27 showed that neither prototype was reaching the work, and that the correction rate cannot judge learning (DESIGN.md §6.6, §9.2). No new mechanism.
+
+- The Overview leads with **saved rules you had to repeat**, per 100 turns, this period against the one before, and lists them with your words and the file. At session end one more model call sets the corrections found against the rules saved before the session began (about US$ 0.04 with Sonnet; none when there is nothing to compare). It replaces a word comparison that was blind when you write in one language and the rules are saved in another. The correction rate stays below it: it also counts what you say for the first time. `/ouroboros:backfill repeats` checks past sessions.
+- The suggestion to reword a rule comes when that rule was repeated in two sessions, and names it; two different rules of the same skill no longer add up.
+- `skill_reminders` also sees files written from the shell (Bash and PowerShell: redirections, heredocs, `sed -i`, `cp`, `Set-Content`, short scripts), and says which file it is about. What cannot be resolved from the command's text gets no reminder.
+- `fork_review` no longer waits for background subagents to finish: a session that orchestrates them almost never stopped without one running, so it was never reviewed. Its cadence counts the session's own tool calls and the turns you typed. A session that runs an older Claude Code than the one installed is skipped, because the copy could not use its prompt cache.
+- System shows what the background copies yield and cost.
+
 ## 0.27.0 — 2026-12-21
 
 Two prototypes, both off by default (DESIGN.md §6.6).

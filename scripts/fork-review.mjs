@@ -11,7 +11,7 @@
 //
 //   node fork-review.mjs --session <id> [--trigger periodic|tools] [--from <line>] [--data <dir>]
 //   node fork-review.mjs --session <id> --transcript <file> --cwd <dir> --dry-run
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ import { options } from './config.mjs';
 import { apply } from './curator.mjs';
 import { logError, monthSpend, openDb } from './db.mjs';
 import { memoryDirFor, projectIdFor, skillNameFromPath } from './paths.mjs';
+import { recordRepeat } from './repeats.mjs';
 import { applyLearnings, claudeCommand, insertReview, isAnchored, recordedAutonomy, recordMiss, reviewerEnv, usageOf } from './review-worker.mjs';
 import { destinationsText } from './router.mjs';
 import { rubricText } from './rubric.mjs';
@@ -87,13 +88,20 @@ export function parseForkAnswer(text) {
   return null;
 }
 
-/** Model and effort of the session's last answer: the fork must repeat both to hit the cache. */
+/** Model, effort and Claude Code version of the session's last answer: the fork must repeat them to hit the cache. */
 export function sessionModel(entries) {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (e?.type === 'assistant' && !e.isSidechain && /^claude-/.test(e.message?.model || '')) return { model: e.message.model, effort: typeof e.effort === 'string' ? e.effort : null };
+    if (e?.type === 'assistant' && !e.isSidechain && /^claude-/.test(e.message?.model || '')) return { model: e.message.model, effort: typeof e.effort === 'string' ? e.effort : null, version: typeof e.version === 'string' ? e.version : null };
   }
-  return { model: null, effort: null };
+  return { model: null, effort: null, version: null };
+}
+
+/** The version of the Claude Code that would run the fork, or null when it does not say. */
+export function installedVersion() {
+  const [cmd, ...pre] = claudeCommand();
+  const r = spawnSync(cmd, [...pre, '--version'], { encoding: 'utf8', timeout: 20_000, windowsHide: true, env: reviewerEnv(), input: '' });
+  return /^(\d+\.\d+\.\d+)/.exec(String(r.stdout || '').trim())?.[1] || null;
 }
 
 export function forkArgs({ sessionId, model, effort }) {
@@ -200,11 +208,19 @@ export async function forkReview(db, sessionId, { trigger = 'periodic', from = n
   const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
   if (!session?.transcript_path || !fs.existsSync(session.transcript_path)) return 'no-transcript';
   const entries = readTranscript(session.transcript_path);
-  const { model, effort } = sessionModel(entries);
+  const { model, effort, version } = sessionModel(entries);
   const base = { sessionId, mode: 'fork', trigger, model, sessionStartedAt: session.started_at };
   if (monthSpend(db) >= opts.monthlyBudgetUsd) {
     insertReview(db, { ...base, status: 'skipped', detail: 'monthly budget reached' });
     return 'budget';
+  }
+  // A session open since before an update runs the older version, whose prefix is another
+  // one: the copy would write the whole context to the cache again (US$ 1.70 measured,
+  // against 0.46). The cursor stays: the end-of-session review reads the stretch.
+  const installed = version && installedVersion();
+  if (installed && installed !== version) {
+    insertReview(db, { ...base, status: 'skipped', detail: `the session runs Claude Code ${version} and ${installed} is installed: the copy could not use its prompt cache` });
+    return 'version';
   }
   const start = from ?? session.review_cursor ?? 0;
   const digest = buildDigest(entries, { fromLine: start });
@@ -226,7 +242,9 @@ export async function forkReview(db, sessionId, { trigger = 'periodic', from = n
     detail: `context ${contextTokens(entries)}; repeated: ${answer.repeated.length} (${answer.repeated.filter((r) => r.loaded).length} with the rule loaded)`,
   });
   const results = await saveItems(db, session, reviewId, answer.items, opts, digest.userTurns);
-  for (const r of answer.repeated) recordMiss(db, session, savedName(r.file), reviewId);
+  for (const r of answer.repeated) {
+    recordRepeat(db, session, { learningId: recordMiss(db, session, savedName(r.file), reviewId), file: r.file, quote: r.quote, loaded: typeof r.loaded === 'boolean' ? r.loaded : null, source: 'fork', reviewId });
+  }
   const n = (s) => results.filter((r) => r?.status === s).length;
   db.prepare('UPDATE reviews SET learned = ?, patched = ? WHERE id = ?').run(n('created'), n('patched'), reviewId);
   db.prepare('UPDATE sessions SET review_cursor = MAX(COALESCE(review_cursor, 0), ?) WHERE id = ?').run(entries.length, sessionId);

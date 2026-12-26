@@ -5,6 +5,7 @@
 //
 //   node review-worker.mjs --session <id> [--trigger session_end|orphan]
 //   node review-worker.mjs --backfill [--learn] [--limit 20] [--days 30] [--dry-run]
+//   node review-worker.mjs --repeats [--days 60] [--limit 100] [--dry-run]
 //   node review-worker.mjs --drain | --triage-queue | --maintain [--force]
 //   (both accept --data <dir>)
 import { spawn } from 'node:child_process';
@@ -16,9 +17,9 @@ import { destinationsText } from './router.mjs';
 import { rubricText } from './rubric.mjs';
 import { isExcluded, significantRecoveries, skipInherited } from './hook.mjs';
 import { logError, monthSpend, openDb, resumableSessions } from './db.mjs';
-import { inventoryForPrompt, parseFrontmatter } from './inventory.mjs';
-import { tokenize } from './knowledge.mjs';
+import { inventoryForPrompt } from './inventory.mjs';
 import { claudeDir, dataDir, projectIdFor } from './paths.mjs';
+import { checkRepeats, recordRepeat } from './repeats.mjs';
 import { closeObservations, openObservations, sessionStateText } from './session-state.mjs';
 import { buildDigest, isHumanPrompt, quotesFor, readTranscript } from './transcript.mjs';
 
@@ -359,48 +360,30 @@ export function recordMiss(db, session, name, reviewId = 0, now = Date.now()) {
   return l ? bumpMiss(db, session, l, reviewId, now) : null;
 }
 
-/** Count one miss for a learning, once per session, and suggest a rewording from the second on. */
-function bumpMiss(db, session, l, reviewId, now) {
+/**
+ * Count one miss for a learning, once per session, and suggest a rewording from the second
+ * on. With `rule` (one of the things saved in a file that holds many) the second time is
+ * counted for that rule, from the `repeats` table, and the suggestion names it.
+ */
+export function bumpMiss(db, session, l, reviewId, now, { rule = null, suggest = true } = {}) {
   const seen = db.prepare("SELECT 1 FROM events WHERE session_id = ? AND kind = 'miss' AND target = ?").get(session.id, l.id);
-  if (seen) return l.id;
-  db.prepare("INSERT INTO events (session_id, ts, kind, target) VALUES (?, ?, 'miss', ?)").run(session.id, now, l.id);
-  db.prepare('UPDATE learnings SET misses = misses + 1, last_missed_at = ? WHERE id = ?').run(now, l.id);
-  if (l.misses + 1 >= MISSES_BEFORE_SUGGESTION && !l.miss_flagged_at) {
+  if (seen && !rule) return l.id;
+  if (!seen) {
+    db.prepare("INSERT INTO events (session_id, ts, kind, target) VALUES (?, ?, 'miss', ?)").run(session.id, now, l.id);
+    db.prepare('UPDATE learnings SET misses = misses + 1, last_missed_at = ? WHERE id = ?').run(now, l.id);
+  }
+  const times = rule ? db.prepare('SELECT COUNT(DISTINCT session_id) n FROM repeats WHERE learning_id = ? AND rule = ?').get(l.id, rule).n : l.misses + 1;
+  const title = `Saved but repeated: ${rule || l.title}`.slice(0, 200);
+  const flagged = rule ? db.prepare("SELECT 1 FROM candidates WHERE target = ? AND title = ?").get(l.path, title) : l.miss_flagged_at;
+  if (suggest && times >= MISSES_BEFORE_SUGGESTION && !flagged) {
     db.prepare(`INSERT INTO candidates (review_id, session_id, project, kind, scope, title, summary, confidence, outcome, cwd, target, note, triaged_at, ts)
       VALUES (?, ?, ?, ?, ?, ?, ?, 0.7, 'suggested', ?, ?, ?, ?, ?)`).run(
-      reviewId || 0, session.id, session.project, l.kind === 'skill' ? 'skill' : 'memory', l.scope, `Saved but repeated: ${l.title}`.slice(0, 200),
-      `You told Claude this again ${l.misses + 1} times although it is saved in ${l.path}.`, session.cwd || null, l.path,
-      `fix in the project: reword what is saved. You repeated this ${l.misses + 1} times although it is saved. Reword its description (and its MEMORY.md line) so it says when it applies, or move it to the skill or rule that owns the topic`, now, now);
+      reviewId || 0, session.id, session.project, l.kind === 'skill' ? 'skill' : 'memory', l.scope, title,
+      `You told Claude this again ${times} times although it is saved in ${l.path}.`, session.cwd || null, l.path,
+      `fix in the project: reword what is saved. You repeated this ${times} times although it is saved. Reword its description (and its MEMORY.md line) so it says when it applies, or move it to the skill or rule that owns the topic`, now, now);
     db.prepare('UPDATE learnings SET miss_flagged_at = ? WHERE id = ?').run(now, l.id);
   }
   return l.id;
-}
-
-const MISS_MIN_SHARED = 3;
-
-/**
- * A correction the user made about something that was already saved before the session
- * began is a miss, whether or not the reviewer notices and names it: compare the
- * user's own words with what each saved learning says (its title, description and
- * first lines). A match needs several distinct terms in common and at least half of
- * the shorter side, so a correction on another subject never counts.
- */
-export function missFromQuote(db, session, quote, reviewId = 0, now = Date.now()) {
-  const said = new Set(tokenize(quote));
-  if (said.size < MISS_MIN_SHARED) return null;
-  let best = null;
-  for (const l of db.prepare(`
-    SELECT * FROM learnings WHERE status = 'active' AND kind IN ('memory', 'skill', 'rules') AND origin_session IS NOT 'native'
-      AND created_at < ? AND (project IS NULL OR project = ? OR scope = 'global')`).all(session.started_at || now, session.project)) {
-    let text = '';
-    try { text = fs.readFileSync(l.path, 'utf8'); } catch { continue; }
-    const { data, body } = parseFrontmatter(text);
-    const says = new Set(tokenize(`${l.title} ${typeof data.description === 'string' && !/^The user's preferences about/.test(data.description) ? data.description : ''} ${body.split(/\n\s*\*\*Why:\*\*/)[0].slice(0, 600)}`));
-    const shared = [...said].filter((t) => says.has(t)).length;
-    if (shared < MISS_MIN_SHARED || shared < 0.5 * Math.min(said.size, says.size)) continue;
-    if (!best || shared > best.shared) best = { l, shared };
-  }
-  return best ? bumpMiss(db, session, best.l, reviewId, now) : null;
 }
 
 /**
@@ -437,7 +420,10 @@ export async function applyLearnings(db, session, reviewId, items, opts, { notif
       JSON.stringify({ item, cwd: session.cwd, trigger: 'session_end', actor: 'background', autonomy, notify }), session.cwd,
       JSON.stringify(quotesFor(item.evidence, userTurns)), ts);
   }
-  for (const raw of items) if (raw.repeats) recordMiss(db, session, raw.repeats, reviewId);
+  for (const raw of items) {
+    const id = raw.repeats ? recordMiss(db, session, raw.repeats, reviewId) : null;
+    if (id) recordRepeat(db, session, { learningId: id, source: 'reviewer', reviewId, ts });
+  }
   if (!items.length) return null;
   const { drainQueue } = await import('./evaluate.mjs');
   try {
@@ -491,8 +477,9 @@ export async function measureCorrections(db, session, entries, opts, trigger) {
   for (const c of found) {
     db.prepare('INSERT INTO corrections (review_id, session_id, quote, kind, ts) VALUES (?, ?, ?, ?, ?)').run(reviewId, session.id, String(c.quote).slice(0, 500), c.kind, ts);
   }
-  // A correction about something that was already saved is a miss (the reviewer may also name it).
-  for (const c of found) missFromQuote(db, session, c.quote, reviewId, ts);
+  // Which of them repeat a rule that was already saved: the figure that judges learning (§9.2).
+  // Not for a control project's: they are in neither figure.
+  if (!session.control && (monthSpend(db) < opts.monthlyBudgetUsd || !found.length)) await checkRepeats(db, session, reviewId, found, { model: opts.reviewerModel, trigger, ts });
   db.prepare('UPDATE sessions SET measure_cursor = ? WHERE id = ?').run(digest.nextLine, session.id);
   return { reviewId, turns: digest.humanTurns, corrections: found.length };
 }
@@ -771,6 +758,9 @@ async function main() {
         // Learning from the past defaults to the approval queue: many items at once, some possibly stale.
         autonomy: args.learn ? (args.autonomy || 'queue') : undefined,
       });
+    } else if (args.repeats) {
+      const { backfillRepeats } = await import('./repeats.mjs');
+      console.log(JSON.stringify(await backfillRepeats(db, { days: Number(args.days) || 60, limit: Number(args.limit) || 100, dryRun: !!args['dry-run'] })));
     } else if (args['resume-waiting']) {
       await resumeWaiting(db);
     } else if (args.session) {
@@ -786,7 +776,7 @@ async function main() {
     }
   } catch (err) {
     logError(db, 'review-worker', err);
-    if (args.backfill) console.error(err);
+    if (args.backfill || args.repeats) console.error(err);
   } finally {
     db.close();
   }

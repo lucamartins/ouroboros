@@ -51,7 +51,7 @@ Then run `/reload-plugins` or start a new session. Your learnings, settings and 
 | `/ouroboros:undo [id]` | Reverts the last (or a given) learning write |
 | `/ouroboros:forget <match>` | Archives a learning so it stops loading |
 | `/ouroboros:dashboard` | Opens the local dashboard (`http://127.0.0.1:4747`): an inbox of what waits for you, what was learned (each item with what it changed, why and from which session; undo, archive, keep), a graph of how skills, memories and instruction files connect, value, activity, cost and health |
-| `/ouroboros:backfill [measure \| learn] [days] [limit]` | Reviews past sessions: `measure` builds the correction baseline right away, `learn` sends what they would have taught to the inbox (asks before spending) |
+| `/ouroboros:backfill [measure \| learn \| repeats] [days] [limit]` | Reviews past sessions: `measure` builds the correction baseline right away, `learn` sends what they would have taught to the inbox, `repeats` finds the saved rules you had to repeat (asks before spending) |
 
 ![Ouroboros knowledge graph: skills, memories and instruction files grouped by project, with links, mentions and shared use](docs/screenshots/graph.png)
 
@@ -109,6 +109,8 @@ Project memories only help if Claude Code loads them, and it does so only while 
 
 In a control project Ouroboros only measures: it injects nothing, reviews nothing in session, and at session end counts your corrections with the same call it uses everywhere, without saving anything. The dashboard's Overview then shows corrections per 100 turns for the learning projects and for the control projects side by side, and says so while there are too few turns to compare (200 on each side).
 
+The Overview leads with another figure: **saved rules you had to repeat**, per 100 turns, this period against the one before, with the list of those rules and your words. That is what learning should bring down. The correction rate also counts what you say for the first time, such as feedback on a new screen, so it moves with the kind of work.
+
 The same goes for "before and after": the Overview says "fewer" or "more" only when the 95% interval of the difference lies wholly on one side of zero, and otherwise that no difference can be told yet. It needs a baseline of 200 reviewed turns from before learning turned on (`/ouroboros:backfill measure` builds one from past sessions). The interval is approximate, because corrections cluster by session. Compaction summaries, forked sessions' inherited turns and control sessions are not counted. Two things to keep in mind: projects differ, so swap the control after a few weeks; and what was saved for every project (learned skills, your global CLAUDE.md) still loads in a control project, so the difference you see is that of project-level learning.
 
 ## Options
@@ -127,9 +129,9 @@ Set when enabling the plugin, or later in `/config`:
 | `judge_model` | `haiku` | Model of the knowledge check (screen and editor); `sonnet` costs about 15 times more and scored the same on the evaluation suite |
 | `monthly_budget_usd` | `5` | Every model call Ouroboros makes on its own (end-of-session reviews, knowledge check, correction count) stops once this is spent; a review it could not afford is finished when there is budget again. In-session reviews are not part of it (next row) |
 | `inloop_review_max_context` | `150000` | An in-session review reads the whole conversation again on your session's model. Above this context size (tokens) it is skipped and left to the end-of-session review; `0` = no limit |
-| `fork_review` | `false` | Prototype. Instead of the in-session review, a read-only copy of the session (same model, whole conversation) reviews it in the background while you work. About US$ 0.35 per review on a large Opus session, inside the monthly budget |
-| `fork_review_every_tools` | `100` | Tool calls between background copy reviews (or `review_every_turns`, whichever comes first) |
-| `skill_reminders` | `false` | Prototype. Tells Claude to load the skills that cover its task and reminds it once when it edits a file whose skill is not loaded (`paths` in the skill, or `skillPaths` in `~/.ouroboros/config.json`) |
+| `fork_review` | `false` | Prototype. Instead of the in-session review, a read-only copy of the session (same model, whole conversation) reviews it in the background while you work, subagents running or not. About US$ 0.35 to 0.60 per review on a large Opus session, inside the monthly budget; skipped when the session runs an older Claude Code than the one installed |
+| `fork_review_every_tools` | `100` | Tool calls of the session itself (not its subagents') between background copy reviews (or `review_every_turns`, whichever comes first) |
+| `skill_reminders` | `false` | Prototype. Tells Claude to load the skills that cover its task and reminds it once when it edits a file whose skill is not loaded, with the edit tools or from the shell (`paths` in the skill, or `skillPaths` in `~/.ouroboros/config.json`) |
 | `early_review_failures` | `2` | A turn where the same command failed this many times and then worked, because it was changed or something else was run in between, triggers an in-session review right away (at most one every 5 turns) |
 
 ## Cost and privacy

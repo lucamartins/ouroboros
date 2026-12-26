@@ -3,7 +3,7 @@
 //
 // Pages, one question each:
 //   Inbox      what waits for your decision (grouped by project, then by target file)
-//   Overview   is learning working? (corrections before/after, use, misses, cost)
+//   Overview   is learning working? (saved rules repeated, corrections before/after, use, cost)
 //   Knowledge  what Claude knows (learned items, skills, memories, instruction files,
 //              and a graph of how they connect)
 //   Activity   what happened (sessions, reviews, proposals, dropped, corrections)
@@ -871,12 +871,12 @@ function jumpTo(id) {
 
 // ---------- Overview ----------
 async function overviewData() {
-  return settle([api('overview', { days: state.days }), api('value', { days: state.days }), api('recent', { limit: 8 })]);
+  return settle([api('overview', { days: state.days }), api('value', { days: state.days }), api('recent', { limit: 8 }), api('repeated', { days: state.days })]);
 }
 
 async function renderOverview() {
-  const [o, v, recentData] = await overviewData();
-  state.overviewSig = JSON.stringify([o, v, recentData].map((x) => (failed(x) ? String(x) : x)));
+  const [o, v, recentData, rep] = await overviewData();
+  state.overviewSig = JSON.stringify([o, v, recentData, rep].map((x) => (failed(x) ? String(x) : x)));
   if (failed(o)) throw o;
   const learnedTotal = (o.learned.memory || 0) + (o.learned.skill || 0);
   const waiting = inboxTotal();
@@ -896,7 +896,8 @@ async function renderOverview() {
     const text = vd.text;
     verdict = h('div', { class: 'panel verdict' },
       h('div', { class: 'verdict-main' },
-        h('div', { class: 'label' }, 'Corrections per 100 turns'),
+        failed(rep) ? sectionError(rep, 'the repeated rules') : repeatedFigure(rep),
+        h('div', { class: 'label secondary' }, 'All corrections per 100 turns'),
         h('div', { class: 'verdict-figures' },
           v.enabledAt ? h('div', { class: 'figure before' }, h('div', { class: 'v' }, fmt.rate(v.before.rate)), h('div', { class: 'k' }, `before · n = ${fmt.int(v.before.turns)} turns`)) : null,
           v.enabledAt ? h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(v.after.rate)), h('div', { class: 'k' }, `since ${fmt.date(v.enabledAt)} · n = ${fmt.int(v.after.turns)} turns`))
@@ -906,11 +907,10 @@ async function renderOverview() {
         h('p', { class: 'sentence' }, text),
         vd.low !== undefined ? h('p', { class: 'small faint' }, INTERVAL_NOTE) : null,
         controlNote(v.concurrent),
-        h('p', { class: 'small faint' }, `Counted the same way before and after: one corrections-only reading of each whole session.${v.selfReported?.turns ? ` Not included: what the learning reviews counted themselves (${fmt.rate(v.selfReported.rate)} per 100 on ${fmt.int(v.selfReported.turns)} turns).` : ''}`)),
+        h('p', { class: 'small faint' }, `Includes what you say for the first time, such as feedback on a new screen, so it moves with the work and does not judge learning by itself. Counted the same way before and after: one corrections-only reading of each whole session.${v.selfReported?.turns ? ` Not included: what the learning reviews counted themselves (${fmt.rate(v.selfReported.rate)} per 100 on ${fmt.int(v.selfReported.turns)} turns).` : ''}`)),
       h('div', { class: 'stats' },
         stat('Learned', fmt.int(learnedTotal), `${o.learned.memory || 0} memories · ${o.learned.skill || 0} skills${o.learned.patchedNative ? ` · ${o.learned.patchedNative} refined` : ''}`),
         stat('Sessions opening a learning', v.sessions ? fmt.pct((v.hits / v.sessions) * 100) : '—', `${fmt.int(v.hits)} of ${fmt.plural(v.sessions, 'session')}: a learned skill used or memory file read (rules followed from the memory index leave no trace)`),
-        stat('Misses', fmt.int(o.misses), `times you repeated something already saved, in the last ${o.days} days`),
         h('div', { class: 'stat' },
           h('div', { class: 'k' }, 'Reviewer cost this month'),
           h('div', { class: 'v' }, fmt.usd(o.cost.month)),
@@ -945,11 +945,32 @@ async function renderOverview() {
 
   return [
     banner,
-    pageHead('Overview', 'Is learning paying off? Fewer corrections and few misses mean yes.'),
+    pageHead('Overview', 'Is learning paying off? It is when you do not have to repeat what is saved.'),
     verdict,
+    failed(rep) || !rep.rows.length ? null : h('section', { class: 'section' }, sectionHead('Saved rules you had to repeat', rep.total > rep.rows.length ? `${rep.rows.length} of ${fmt.int(rep.total)}` : null), repeatedList(rep.rows)),
     h('section', { class: 'section' }, sectionHead('Trend'), charts),
     h('section', { class: 'section' }, sectionHead('Recently learned', null, h('a', { href: '#knowledge', class: 'btn quiet small' }, 'All learnings', icon('arrow'))), recent),
   ];
+}
+
+/** The main figure: how often the user had to say again what a saved rule already says. */
+function repeatedFigure(r) {
+  return h('div', { class: 'repeated' },
+    h('div', { class: 'label' }, 'Saved rules you had to repeat, per 100 turns'),
+    h('div', { class: 'verdict-figures' },
+      r.previous.rate !== null ? h('div', { class: 'figure before' }, h('div', { class: 'v' }, fmt.rate(r.previous.rate)), h('div', { class: 'k' }, `${r.days} days before · ${fmt.int(r.previous.count)} in ${fmt.int(r.previous.turns)} turns`)) : null,
+      h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(r.now.rate)), h('div', { class: 'k' }, `last ${r.days} days · ${fmt.int(r.now.count)} in ${fmt.int(r.now.turns)} turns`))),
+    h('p', { class: 'sentence' }, r.verdict.text));
+}
+
+/** Which rules, where they are and what the user said, so each one can be reworded or moved. */
+function repeatedList(rows) {
+  return h('div', { class: 'panel' }, h('ul', { class: 'feed' }, rows.map((r) => h('li', {},
+    h('span', { class: 'when', title: fmt.datetime(r.last) }, fmt.when(r.last)),
+    h('div', { class: 'what' },
+      h('div', {}, h('b', {}, r.rule || '(untitled)'), ` · ${fmt.plural(r.sessions, 'session')}`),
+      r.quote ? h('div', { class: 'small muted' }, `“${r.quote}”`) : null,
+      h('div', { class: 'path' }, r.file))))));
 }
 
 function stat(k, v, d) {
@@ -1805,7 +1826,7 @@ const ACTIVITY_LISTS = {
     note: 'In-session reviews run inside your session and use your plan; the others are isolated Haiku calls billed per use.',
     columns: [
       { label: 'When', sort: 'date', render: (r) => fmt.datetime(r.ts) },
-      { label: 'Kind', render: (r) => cellMain(r.mode === 'inloop' ? 'In-session' : r.mode === 'fork' ? 'Background copy' : r.mode === 'background' ? 'End of session' : r.mode === 'corrections' ? 'Correction count' : r.mode === 'maintenance' ? 'Maintenance' : r.mode, r.trigger) },
+      { label: 'Kind', render: (r) => cellMain(r.mode === 'inloop' ? 'In-session' : r.mode === 'fork' ? 'Background copy' : r.mode === 'background' ? 'End of session' : r.mode === 'corrections' ? 'Correction count' : r.mode === 'repeats' ? 'Repeated rules' : r.mode === 'maintenance' ? 'Maintenance' : r.mode, r.trigger) },
       { label: 'Project', render: (r) => projectName(r) },
       { label: 'Status', render: (r) => h('span', { title: r.detail || '' }, reviewState(r.status)) },
       { label: 'Turns', num: true, render: (r) => fmt.int(r.turns_reviewed) },
@@ -1917,18 +1938,19 @@ async function fillActivity(results, seg) {
 }
 
 // ---------- System ----------
-/** What the periodic in-session reviews yield: each one reads the whole context again. */
-function inloopPanel(i) {
-  if (!i || !i.reviews) return h('div', { class: 'panel pad' }, h('h3', { class: 'bars-title' }, 'In-session reviews'), h('p', { class: 'muted small flush' }, 'None in this period.'));
+/** What the reviews made while a session runs yield: in session, or by a background copy. Each one reads the whole context again. */
+function yieldPanel(i, title, note, billed = false) {
+  if (!i || !i.reviews) return h('div', { class: 'panel pad' }, h('h3', { class: 'bars-title' }, title), h('p', { class: 'muted small flush' }, 'None in this period.'));
   const share = i.finished ? fmt.pct((i.saved / i.finished) * 100) : '—';
   return h('div', { class: 'panel pad' },
-    h('h3', { class: 'bars-title' }, 'In-session reviews'),
+    h('h3', { class: 'bars-title' }, title),
     h('dl', { class: 'facts' },
       ...[['Reviews', fmt.int(i.reviews)], ['Finished', fmt.int(i.finished)], ['Saved something', `${fmt.int(i.saved)} (${share})`],
-        ['Skipped', fmt.int(i.skipped.reduce((n, x) => n + x.n, 0))], ['Read per finished review', i.avgTokensRead === null ? '—' : `${fmt.int(i.avgTokensRead)} tok`]]
+        ['Skipped', fmt.int(i.skipped.reduce((n, x) => n + x.n, 0))], ['Read per finished review', i.avgTokensRead === null ? '—' : `${fmt.int(i.avgTokensRead)} tok`],
+        ...(billed ? [['Cost', `${fmt.usd(i.usd)}${i.finished ? ` (${fmt.usd(i.usd / i.finished)} each)` : ''}`]] : [])]
         .map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
     i.skipped.length ? h('ul', { class: 'small faint flush' }, i.skipped.map((x) => h('li', {}, `${fmt.int(x.n)} skipped: ${x.detail}`))) : null,
-    h('p', { class: 'small faint panel-note' }, 'Each in-session review reads the whole context again (input, cache read and cache write tokens), on your own plan. A low share saved against a high read per review means the cadence costs more than it yields.'));
+    h('p', { class: 'small faint panel-note' }, note));
 }
 
 async function renderSystem() {
@@ -1999,7 +2021,8 @@ async function renderSystem() {
       h('div', { class: 'panel' }, h('dl', { class: 'facts' },
         ...[['Reviews', fmt.int(bgN + (mode.inloop?.n || 0))], ['Billed reviews', fmt.usd(bgUsd)], ['Average per billed review', bgBilled ? fmt.usd(bgUsd / bgBilled) : '—'],
           ['Context per session', `${fmt.int(c.overhead.tokensPerSession)} tok`]].map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))))),
-      inloopPanel(c.inloop),
+      yieldPanel(c.inloop, 'In-session reviews', 'Each in-session review reads the whole context again (input, cache read and cache write tokens), on your own plan. A low share saved against a high read per review means the cadence costs more than it yields.'),
+      c.fork?.reviews ? yieldPanel(c.fork, 'Background copy reviews', 'Each one runs a read-only copy of the session on its own model, inside the monthly budget. If ten finished reviews save nothing, turn fork_review off.', true) : null,
       h('div', { class: 'charts spaced' },
         barChart({ title: 'Billed review cost', data: c.series, value: (d) => d.usd, format: fmt.usd, tip: (d) => [fmt.day(d.day), fmt.plural(d.reviews, 'review')] }),
         barChart({ title: 'Reviews', data: c.series, value: (d) => d.reviews, format: (x) => fmt.int(x), tip: (d) => [fmt.day(d.day)] })),

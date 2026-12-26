@@ -137,14 +137,14 @@ test('what the session had already spent is not charged to the fork', () => {
 test('a review is due by tool calls or turns, one at a time', () => {
   const { db } = sandbox('full');
   const opts = { forkReviewEveryTools: 40, reviewEveryTurns: 10 };
-  const row = (o) => ({ id: 's1', turns: 1, turns_at_last_review: 0, tool_calls: 0, ...o });
-  assert.equal(hookApi.forkReviewDue(db, row({ tool_calls: 39 }), opts, 1e9), null);
-  assert.equal(hookApi.forkReviewDue(db, row({ tool_calls: 40 }), opts, 1e9), 'tools');
+  const row = (o) => ({ id: 's1', turns: 1, turns_at_last_review: 0, own_tool_calls: 0, tool_calls: 1e3, ...o }); // tool_calls: with its subagents'
+  assert.equal(hookApi.forkReviewDue(db, row({ own_tool_calls: 39 }), opts, 1e9), null);
+  assert.equal(hookApi.forkReviewDue(db, row({ own_tool_calls: 40 }), opts, 1e9), 'tools');
   assert.equal(hookApi.forkReviewDue(db, row({ turns: 10 }), opts, 1e9), 'periodic');
-  db.prepare("INSERT INTO events (session_id, ts, kind, payload) VALUES ('s1', ?, 'fork_requested', ?)").run(1e9, JSON.stringify({ tool_calls: 40 }));
-  assert.equal(hookApi.forkReviewDue(db, row({ tool_calls: 200 }), opts, 1e9 + 1000), null);
-  assert.equal(hookApi.forkReviewDue(db, row({ tool_calls: 79 }), opts, 1e9 + 3.6e6), null);
-  assert.equal(hookApi.forkReviewDue(db, row({ tool_calls: 80 }), opts, 1e9 + 3.6e6), 'tools');
+  db.prepare("INSERT INTO events (session_id, ts, kind, payload) VALUES ('s1', ?, 'fork_requested', ?)").run(1e9, JSON.stringify({ own_tool_calls: 40 }));
+  assert.equal(hookApi.forkReviewDue(db, row({ own_tool_calls: 200 }), opts, 1e9 + 1000), null);
+  assert.equal(hookApi.forkReviewDue(db, row({ own_tool_calls: 79 }), opts, 1e9 + 3.6e6), null);
+  assert.equal(hookApi.forkReviewDue(db, row({ own_tool_calls: 80 }), opts, 1e9 + 3.6e6), 'tools');
 });
 
 function hook(event, input, env = {}) {
@@ -179,7 +179,7 @@ test('skillPaths maps files to installed skills only', () => {
 
 test('Stop starts the copy instead of asking for an in-session review', () => {
   sandbox('full');
-  s.db.prepare("UPDATE sessions SET tool_calls = 200 WHERE id = 's1'").run();
+  s.db.prepare("UPDATE sessions SET own_tool_calls = 200 WHERE id = 's1'").run();
   assert.equal(hook('Stop', { last_assistant_message: 'done' }), '');
   const end = Date.now() + 15_000;
   let r;
