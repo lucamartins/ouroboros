@@ -1,5 +1,6 @@
 // The knowledge graph: what Claude knows as nodes (skills and their reference files,
-// memories, CLAUDE.md and rule files, projects) and how they relate.
+// memories, CLAUDE.md and rule files) and how they relate. Which project and subject each
+// one is shown under is the map's (map.mjs).
 // Derived on demand from the files and the usage events; nothing new is stored.
 //
 // Edge types, from the strongest evidence to the weakest:
@@ -8,7 +9,6 @@
 //   contains  a skill and one of its reference files
 //   used      both were used in the same sessions (at least USED_MIN_SESSIONS of them)
 //   similar   their text is lexically close (TF-IDF cosine): a hint, not a relation
-//   belongs   an item and its project
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseFrontmatter } from './inventory.mjs';
@@ -22,8 +22,8 @@ export const SIMILAR_MIN = 0.3;
 const SIMILAR_PER_NODE = 2;
 export const USED_MIN_SESSIONS = 2;
 
-export const EDGE_TYPES = ['link', 'mention', 'contains', 'used', 'similar', 'belongs'];
-/** Edges that are real relations between two items (the rest are hints or grouping). */
+export const EDGE_TYPES = ['link', 'mention', 'contains', 'used', 'similar'];
+/** Edges that are real relations between two items (the rest are hints). */
 const EXPLICIT = new Set(['link', 'mention', 'contains', 'used']);
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -108,13 +108,12 @@ function cosine(a, b) {
  * Build the graph.
  *
  * `items`: [{ file, kind: skill|reference|memory|instructions|rules, name?, label?,
- *   description?, scope?, project_id?, project_name?, uses?, lastUsed?, learned? }]
+ *   description?, scope?, project_id?, project_name?, uses?, usesBy?, lastUsed?, learned? }]
  * `usage`: [{ session, id }] — node ids used in each session (skills used, memories read)
  * `plugins`: 'used' keeps a plugin skill only when it was used or a non-plugin file
  *   points to it; 'all' keeps every one.
  *
- * Returns { nodes, edges, stats }. Node ids are normalized file paths; project hubs are
- * `project:<id>`.
+ * Returns { nodes, edges, stats }. Node ids are normalized file paths.
  */
 export function buildGraph(items, { usage = [], plugins = 'used' } = {}) {
   const nodes = new Map();
@@ -137,7 +136,7 @@ export function buildGraph(items, { usage = [], plugins = 'used' } = {}) {
       description: String(it.description ?? (typeof data.description === 'string' ? data.description : '')).replace(/\s+/g, ' ').trim().slice(0, 400),
       file: it.file, scope: it.scope || null,
       project_id: it.project_id || null, project_name: it.project_name || null,
-      uses: it.uses || 0, lastUsed: it.lastUsed || null, learned: !!it.learned,
+      uses: it.uses || 0, usesBy: it.usesBy || {}, lastUsed: it.lastUsed || null, learned: !!it.learned,
       memoryType: it.memoryType || (it.kind === 'memory' ? data.metadata?.type || data.type || null : null),
       dangling: [], text,
     });
@@ -260,16 +259,6 @@ export function buildGraph(items, { usage = [], plugins = 'used' } = {}) {
     for (const s of scores.slice(0, SIMILAR_PER_NODE)) addEdge(list[i].id, s.id, 'similar', { score: Math.round(s.score * 100) / 100 });
   }
 
-  // Projects.
-  for (const n of list) {
-    if (!n.project_id) continue;
-    const hub = `project:${n.project_id}`;
-    if (!nodes.has(hub)) {
-      nodes.set(hub, { id: hub, kind: 'project', name: n.project_name || n.project_id, label: n.project_name || n.project_id, project_id: n.project_id, project_name: n.project_name, description: '', dangling: [] });
-    }
-    addEdge(n.id, hub, 'belongs');
-  }
-
   const degree = new Map();
   for (const e of edges.values()) {
     if (!EXPLICIT.has(e.type)) continue;
@@ -277,44 +266,30 @@ export function buildGraph(items, { usage = [], plugins = 'used' } = {}) {
     degree.set(e.target, (degree.get(e.target) || 0) + 1);
   }
   const outNodes = [...nodes.values()].map(({ text, ...n }) => ({ ...n, degree: degree.get(n.id) || 0 }));
-  const items_ = outNodes.filter((n) => n.kind !== 'project');
+  return { nodes: outNodes, edges: [...edges.values()], stats: statsOf(outNodes, edges.values()) };
+}
+
+function statsOf(nodes, edges) {
   const byType = Object.fromEntries(EDGE_TYPES.map((t) => [t, 0]));
-  for (const e of edges.values()) byType[e.type]++;
-  return {
-    nodes: outNodes,
-    edges: [...edges.values()],
-    stats: {
-      items: items_.length,
-      projects: outNodes.length - items_.length,
-      edges: byType,
-      unconnected: items_.filter((n) => !n.degree).length,
-      dangling: items_.reduce((s, n) => s + n.dangling.length, 0),
-    },
-  };
+  for (const e of edges) byType[e.type]++;
+  return { items: nodes.length, edges: byType, unconnected: nodes.filter((n) => !n.degree).length, dangling: nodes.reduce((s, n) => s + n.dangling.length, 0) };
 }
 
 /**
- * Keep the part of a graph around one project: its items, the items they relate to
- * (one explicit edge away, so a global skill a project memory names stays) and the
- * project's hub.
+ * Keep the part of a graph around one project: its items (by folder, or by their place on
+ * the map) and the items they relate to, one explicit edge away, so a general skill a
+ * project memory names stays.
  */
 export function focusGraph(graph, projectId) {
   if (!projectId) return graph;
-  const core = new Set(graph.nodes.filter((n) => n.project_id === projectId).map((n) => n.id));
+  const core = new Set(graph.nodes.filter((n) => n.project_id === projectId || n.place?.region === projectId).map((n) => n.id));
   const keep = new Set(core);
   for (const e of graph.edges) {
     if (!EXPLICIT.has(e.type)) continue;
     if (core.has(e.source)) keep.add(e.target);
     if (core.has(e.target)) keep.add(e.source);
   }
-  const nodes = graph.nodes.filter((n) => keep.has(n.id) && (n.kind !== 'project' || n.project_id === projectId));
-  const ids = new Set(nodes.map((n) => n.id));
-  const edges = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target));
-  const items = nodes.filter((n) => n.kind !== 'project');
-  const byType = Object.fromEntries(EDGE_TYPES.map((t) => [t, 0]));
-  for (const e of edges) byType[e.type]++;
-  return {
-    nodes, edges,
-    stats: { items: items.length, projects: nodes.length - items.length, edges: byType, unconnected: items.filter((n) => !n.degree).length, dangling: items.reduce((s, n) => s + n.dangling.length, 0) },
-  };
+  const nodes = graph.nodes.filter((n) => keep.has(n.id));
+  const edges = graph.edges.filter((e) => keep.has(e.source) && keep.has(e.target));
+  return { ...graph, nodes, edges, stats: statsOf(nodes, edges) };
 }

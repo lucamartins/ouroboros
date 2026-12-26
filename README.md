@@ -14,8 +14,8 @@ Self-learning for Claude Code. Ouroboros reviews your sessions, turns what is wo
 - **During the session**, every 10 turns you typed (and right after a turn that found a working path: a command that failed repeatedly and then worked once it was changed, or once something else was run) Claude briefly reviews the recent turns and saves what is worth keeping. Tests that fail until the code is fixed, or a flaky command retried, do not ask for one; nor does a session whose context is very large, which is left to the end-of-session review.
 - **When the session ends**, a small isolated model call reviews whatever was not reviewed yet. What it ties to something you said is saved; a new skill it proposes, or anything it only inferred from what happened, waits for you. A session that never ran its end hook (a crash, a killed terminal) is reviewed at the next session start, once it has been idle for 6 hours.
 - **Everything goes through one curator**: checked against what your CLAUDE.md files, rules, skills and memories already say, deduplicated, routed to the file that owns the topic, budgeted and undoable. Changes to existing files and corrections wait for your approval.
-- **Daily maintenance** archives what nobody uses and consolidates what grew too big.
-- **A local dashboard** shows what was learned and why, whether corrections are going down, what it costs, and a graph of how your skills, memories and instruction files connect.
+- **Daily maintenance** archives what nobody uses, consolidates what grew too big and keeps the knowledge map current.
+- **A local dashboard** shows what was learned and why, whether corrections are going down, what it costs, and a map of your skills, memories and instruction files: which project each serves, what it is about and what it connects to.
 
 The full design, with the reasoning and measurements behind each decision, is in [DESIGN.md](DESIGN.md).
 
@@ -50,10 +50,10 @@ Then run `/reload-plugins` or start a new session. Your learnings, settings and 
 | `/ouroboros:inbox [this project \| key]` | Goes through what waits for your decision in the conversation, one entry at a time: Claude shows the diff, checks it and recommends; you approve, reject, skip, or discuss and edit it before it is saved. It opens only when you type it: Claude never starts it on its own, since it can approve |
 | `/ouroboros:undo [id]` | Reverts the last (or a given) learning write |
 | `/ouroboros:forget <match>` | Archives a learning so it stops loading |
-| `/ouroboros:dashboard` | Opens the local dashboard (`http://127.0.0.1:4747`): what was learned and how much it is used, what nothing uses, what the reviews yield and cost; an inbox of what waits for you; every lesson with what it changed, why and from which session (undo, archive, keep); a graph of how skills, memories and instruction files connect; effect, activity and health |
+| `/ouroboros:dashboard` | Opens the local dashboard (`http://127.0.0.1:4747`): what was learned and how much it is used, what nothing uses, what the reviews yield and cost; an inbox of what waits for you; every lesson with what it changed, why and from which session (undo, archive, keep); a map of skills, memories and instruction files by project and subject, with their connections; effect, activity and health |
 | `/ouroboros:backfill [measure \| learn \| repeats] [days] [limit]` | Reviews past sessions: `measure` builds the correction baseline right away, `learn` sends what they would have taught to the inbox, `repeats` finds the saved rules you had to repeat (asks before spending) |
 
-![Ouroboros knowledge graph: skills, memories and instruction files grouped by project, with links, mentions and shared use](docs/screenshots/graph.png)
+![Ouroboros knowledge map: skills, memories and instruction files in circles by project and subject, with their strongest connections](docs/screenshots/graph.png)
 
 <details>
 <summary>The inbox: what waits for your decision, as diffs</summary>
@@ -129,7 +129,7 @@ Set when enabling the plugin, or later in `/config`:
 | `background_review` | `true` | End-of-session review |
 | `reviewer_model` | `haiku` | Model for background reviews |
 | `judge_model` | `haiku` | Model of the knowledge check (screen and editor); `sonnet` costs about 15 times more and scored the same on the evaluation suite |
-| `monthly_budget_usd` | `5` | Every model call Ouroboros makes on its own (end-of-session reviews, knowledge check, correction count) stops once this is spent; a review it could not afford is finished when there is budget again. In-session reviews are not part of it (next row) |
+| `monthly_budget_usd` | `5` | Every model call Ouroboros makes on its own (end-of-session reviews, knowledge check, correction count, knowledge map) stops once this is spent; a review it could not afford is finished when there is budget again. In-session reviews are not part of it (next row) |
 | `inloop_review_max_context` | `150000` | An in-session review reads the whole conversation again on your session's model. Above this context size (tokens) it is skipped and left to the end-of-session review; `0` = no limit |
 | `fork_review` | `false` | Instead of the in-session review, a read-only copy of the session (same model, whole conversation) reviews it in the background while you work, subagents running or not, and fixes or extends the skills in use. About US$ 0.30 to 0.70 per review on a large Opus session, up to US$ 3 for the first one after Claude Code was updated under an open session |
 | `fork_review_every_steps` | `15` | Steps of the session itself (one answer or round of tool calls each, not its subagents') between background copy reviews, or `review_every_turns`, whichever comes first. The count starts again when Claude saves something to a skill itself |

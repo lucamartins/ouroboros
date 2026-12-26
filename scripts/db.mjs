@@ -300,6 +300,21 @@ const MIGRATIONS = [
   DELETE FROM repeats WHERE source = 'check';
   UPDATE reviews SET repeats = NULL WHERE instrument = 'corrections' AND corrections > 0;
   `,
+  // 17 — v0.31: the knowledge map (§9.4): what each item is about and which project it serves
+  `
+  CREATE TABLE map (
+    item         TEXT PRIMARY KEY,                 -- normalized path of the file
+    subject      TEXT,                             -- the model's reading; NULL: not read yet
+    project      TEXT,                             -- project id of a region; NULL: works anywhere
+    why          TEXT,
+    confidence   REAL,
+    hash         TEXT,                             -- of what was read: another text is read again
+    model        TEXT,
+    ts           INTEGER NOT NULL,
+    user_project TEXT,                             -- the user's choice: a region, 'general', or NULL (none)
+    user_subject TEXT
+  );
+  `,
 ];
 
 export function openDb(explicitDir) {

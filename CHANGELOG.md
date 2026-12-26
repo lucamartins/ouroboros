@@ -2,6 +2,15 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.31.0 — 2026-12-26
+
+The knowledge graph becomes a map: what each item is about and which project it serves, instead of where its file happens to be (DESIGN.md §9.4).
+
+- A skill in your user folder that serves one project is now shown with that project. Claude reads each skill, memory, CLAUDE.md and rule file once and says its subject, its project and why; names do not decide. The links and the use can overrule it (then the item stays with what works everywhere, listed as *Unclear place*), and you can move any item from its panel. Only the map changes: no file is moved.
+- The map is updated once a day with what is new or changed, or on request. On a setup with 79 items the first one cost US$ 0.16 with Sonnet and about 0.01 with Haiku; it counts in `monthly_budget_usd`. It is off when `learning` or `background_review` is off.
+- New drawing: a circle per project, in it one per subject, in it the items. Circles no longer overlap or grow around empty space, repositories inside a project with a CLAUDE.md join it, and only the strongest connection of each item is drawn until you point at it. Click a project or a subject to zoom into it.
+- Fixed: a project showed its whole path as its name when a temporary or deleted copy had the same folder name.
+
 ## 0.30.0 — 2026-12-26
 
 A new dashboard: it opens on what Claude learned and whether it is used, in a new look, light and dark (DESIGN.md §9.1, §9.2).

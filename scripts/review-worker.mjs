@@ -773,6 +773,9 @@ async function main() {
       const { maintain } = await import('./maintenance.mjs');
       const report = await maintain(db, { force: !!args.force });
       if (args.force) console.log(JSON.stringify(report, null, 2));
+    } else if (args.map) {
+      const { refreshMap } = await import('./maintenance.mjs');
+      console.log(JSON.stringify(await refreshMap(db, { rebuild: !!args.rebuild })));
     }
   } catch (err) {
     logError(db, 'review-worker', err);

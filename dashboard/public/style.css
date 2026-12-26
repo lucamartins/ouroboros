@@ -599,7 +599,6 @@ dl.facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing
 .k-memory { --k: var(--k-memory); }
 .k-instructions { --k: var(--k-instructions); }
 .k-rules { --k: var(--k-rules); }
-.k-project { --k: var(--k-project); }
 
 .graph-filters { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: center; margin-bottom: var(--s3); }
 .graph-toggles { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: center; }
@@ -625,16 +624,15 @@ dl.facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing
 .e-contains { stroke: var(--k-reference); stroke-opacity: .6; stroke-width: 1.2; }
 .e-used { stroke: var(--use); stroke-opacity: .5; stroke-width: 1.8; stroke-dasharray: 0.5 4; }
 .e-similar { stroke-dasharray: 4 4; stroke-opacity: .3; }
-.e-belongs { stroke: var(--k-project); stroke-opacity: .3; stroke-width: .9; }
 
 .graph-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--s4); align-items: start; }
 .graph-holder {
-  position: relative; height: min(72vh, 680px); min-height: 420px; overflow: hidden;
+  position: relative; height: min(78vh, 760px); min-height: 420px; overflow: hidden;
   background: radial-gradient(ellipse at center, color-mix(in srgb, var(--accent) 6%, var(--surface)) 0%, var(--surface) 72%);
   border-radius: var(--radius);
 }
 .graph { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
-.graph:active, .graph.dragging { cursor: grabbing; }
+.graph:active { cursor: grabbing; }
 .grid-dot { fill: var(--text-3); opacity: .25; }
 
 .graph .node { cursor: pointer; transition: opacity .25s ease; }
@@ -643,8 +641,6 @@ dl.facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing
 .graph .node .core { fill: var(--k); stroke: var(--surface); stroke-width: 1.5; }
 .graph .node .halo { fill: var(--k); opacity: .13; transition: opacity .25s ease; }
 .graph .node.k-reference .halo { opacity: .05; }
-.graph .node.k-project .core { fill: var(--surface); stroke: var(--k-project); stroke-width: 2.5; }
-.graph .node.k-project .halo { opacity: .1; }
 /* What Ouroboros wrote or changed breathes. */
 .graph .node.learned .core { stroke: var(--text); stroke-width: 2; }
 .graph .node.learned .halo { animation: graph-pulse 2.8s ease-in-out infinite; }
@@ -656,34 +652,42 @@ dl.facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing
 .graph .node.sel .halo { fill: var(--accent); animation: graph-pulse 1.8s ease-in-out infinite; }
 
 .graph .node text {
-  opacity: 0; transition: opacity .25s ease; font-size: calc(10.5px / var(--zoom, 1)); fill: var(--text-2); text-anchor: middle; dominant-baseline: hanging; pointer-events: none;
+  transition: opacity .25s ease; font-size: calc(10.5px / var(--zoom, 1)); fill: var(--text-2); text-anchor: middle; dominant-baseline: hanging; pointer-events: none;
   paint-order: stroke; stroke: var(--surface); stroke-width: calc(3px / var(--zoom, 1)); stroke-linejoin: round;
 }
-/* Skills are few and named for what they do: always labelled, unless the name would overlap
-   a bigger one's (.crowded, until zoom, hover or selection). The rest on zoom. */
-.graph .node.k-skill text,
-.graph.zoomed .node:is(.k-memory, .k-instructions, .k-rules) text,
-.graph .node:is(.hot, .on, .match) text { opacity: 1; }
+/* Every item is named where there is room; the rest (.crowded) on zoom, hover or selection. */
+.graph .node text { opacity: 1; }
 .graph .node:is(.pointed, .sel) text { fill: var(--text); font-weight: 600; }
-.graph .node.crowded:not(.hot):not(.on):not(.match) text.label { opacity: 0; }
+.graph .node.crowded:not(.pointed):not(.sel):not(.match) text.label { opacity: 0; }
 /* A folded skill: a dashed ring and how many reference files it holds. */
 .graph .node .stack { fill: none; stroke: var(--k); stroke-opacity: .75; stroke-width: 1.2; stroke-dasharray: 2 2.5; }
 .graph .node text.count { opacity: 1; font-size: calc(9px / var(--zoom, 1)); font-weight: 600; fill: var(--text-3); text-anchor: start; dominant-baseline: auto; stroke-width: calc(2.5px / var(--zoom, 1)); }
 
-/* Project regions: soft areas around each project's items, named on top. */
-.graph .region-g { transition: opacity .25s ease; }
-.graph .region { fill: var(--k-project); fill-opacity: .05; stroke: var(--k-project); stroke-opacity: .35; stroke-width: 1; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
-.graph .region-label {
-  font-size: calc(12px / var(--zoom, 1)); font-weight: 600; letter-spacing: .02em; fill: var(--text-2); text-anchor: middle; pointer-events: none;
-  paint-order: stroke; stroke: var(--surface); stroke-width: calc(3px / var(--zoom, 1)); stroke-linejoin: round;
+/* The map: a circle per project (and one for what works everywhere), in it one per subject,
+   each named on its upper edge; an open skill has a circle of its own. */
+.graph .area { transition: fill-opacity .25s ease, stroke-opacity .25s ease; vector-effect: non-scaling-stroke; cursor: pointer; }
+.graph .area.region { fill: var(--accent); fill-opacity: .06; stroke: var(--accent); stroke-opacity: .45; stroke-width: 1.2; }
+.graph .area.region.general { fill: var(--k-project); fill-opacity: .07; stroke: var(--k-project); }
+.graph .area.subject { fill: var(--text); fill-opacity: .035; stroke: var(--text-3); stroke-opacity: .28; stroke-width: 1; }
+.graph .area.subject:hover, .graph .area.on { fill-opacity: .09; stroke-opacity: .7; }
+.graph .area.family { fill: var(--k-reference); fill-opacity: .08; stroke: var(--k-reference); stroke-opacity: .6; stroke-width: 1; stroke-dasharray: 2 3; pointer-events: none; }
+.graph .area-name {
+  text-anchor: middle; dominant-baseline: central; cursor: pointer; transition: opacity .25s ease;
+  paint-order: stroke; stroke: var(--surface); stroke-width: calc(5px / var(--zoom, 1)); stroke-linejoin: round;
 }
-.graph:is(.hovering, .focusing) .region-g:not(.on) { opacity: .35; }
+.graph .area-name.region { font-size: calc(14.5px / var(--zoom, 1)); font-weight: 650; fill: var(--text); }
+.graph .area-name.subject { font-size: calc(11.5px / var(--zoom, 1)); font-weight: 600; fill: var(--text-2); }
+.graph .area-name.crowded { opacity: 0; pointer-events: none; }
+.graph:is(.hovering, .focusing) .area-name.subject { opacity: .35; }
+.graph:is(.hovering, .focusing) .area-name.crowded { opacity: 0; }
 
-.graph .edge { transition: stroke-opacity .25s ease, stroke-width .25s ease; }
+.graph .edge { vector-effect: non-scaling-stroke; pointer-events: none; transition: stroke-opacity .25s ease, stroke-width .25s ease; }
 .graph.hovering .node:not(.hot), .graph.focusing:not(.hovering) .node:not(.on), .graph.searching:not(.hovering):not(.focusing) .node:not(.match) { opacity: .15; }
 .graph.hovering .edge:not(.hot), .graph.focusing:not(.hovering) .edge:not(.on), .graph.searching:not(.hovering):not(.focusing) .edge { stroke-opacity: .05; }
+/* Not among an item's strongest: drawn only for the item in focus. */
+.graph .edge.quiet:not(.hot):not(.on) { stroke-opacity: 0; }
 /* The connections of the item in focus flow from where they start to where they point. */
-.graph .edge:is(.hot, .on) { stroke-opacity: .95; stroke-width: 2; stroke-dasharray: 5 5; animation: graph-flow .8s linear infinite; }
+.graph .edge:is(.hot, .on) { stroke-opacity: .8; stroke-width: 1.7; stroke-dasharray: 5 5; animation: graph-flow .8s linear infinite; }
 
 @keyframes graph-enter { from { transform: scale(0); opacity: 0; } }
 @keyframes graph-pulse { 0%, 100% { opacity: .1; transform: scale(1); } 50% { opacity: .32; transform: scale(1.4); } }
@@ -691,16 +695,21 @@ dl.facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing
 
 .graph-controls { position: absolute; top: var(--s3); right: var(--s3); display: flex; gap: 4px; }
 .graph-controls .btn.icon { width: 28px; font-size: 16px; line-height: 1; }
-.graph-hint { position: absolute; left: var(--s3); bottom: var(--s2); margin: 0; font-size: 12px; color: var(--text-3); pointer-events: none; }
+.graph-hint { position: absolute; left: var(--s3); bottom: var(--s2); margin: 0; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 85%, transparent); font-size: 12px; color: var(--text-3); pointer-events: none; }
 
-.graph-side { margin-top: 0; padding: var(--s5); max-height: min(72vh, 680px); overflow: auto; }
+.graph-side { margin-top: 0; padding: var(--s5); max-height: min(78vh, 760px); overflow: auto; }
 .graph-side h2 { font-size: 18px; margin: 0 0 var(--s2); overflow-wrap: anywhere; }
 .graph-side > p { margin: 0 0 var(--s2); }
 .graph-side-head { display: flex; justify-content: space-between; gap: var(--s2); align-items: flex-start; }
 .graph-side-head h2 { margin-top: 4px; }
 .graph-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: var(--s2); font-size: 12.5px; }
 .graph-path { overflow-wrap: anywhere; color: var(--text-3); }
-.graph-conns section, .graph-browse { margin-top: var(--s3); }
+.graph-conns section, .graph-browse, .graph-place { margin-top: var(--s3); }
+.graph-side .graph-place p { margin: 0 0 var(--s1); }
+.graph-place + p { margin-top: var(--s3); }
+.graph-move { display: grid; gap: var(--s2); padding-top: var(--s2); }
+.graph-move label { display: grid; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+.graph-move :is(select, input) { width: 100%; }
 .graph-side h3 { display: flex; gap: 6px; align-items: baseline; margin: 0 0 4px; font-size: 13.5px; font-weight: 600; color: var(--text-3); }
 .graph-side h3 .n { font-weight: 400; }
 .graph-list { list-style: none; margin: 0; padding: 0; }
@@ -722,5 +731,5 @@ dl.facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing
   .graph-side { max-height: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .graph .node, .graph .node .body, .graph .node .halo, .graph .node text, .graph .edge, .graph .region-g { transition: none; animation: none; }
+  .graph .node, .graph .node .body, .graph .node .halo, .graph .node text, .graph .edge, .graph :is(.area, .area-name) { transition: none; animation: none; }
 }
