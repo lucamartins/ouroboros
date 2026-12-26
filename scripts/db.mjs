@@ -315,6 +315,31 @@ const MIGRATIONS = [
     user_subject TEXT
   );
   `,
+  // 18 — v0.33: what the whole-set review found (§6.8); may change several files
+  `
+  CREATE TABLE findings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project       TEXT,                            -- the region of the map whose files were compared
+    projects      TEXT NOT NULL,                   -- JSON: that region and the projects inside it
+    cwd           TEXT,
+    type          TEXT NOT NULL,                   -- contradiction | duplicate | missing_pointer | trigger | structure
+    title         TEXT NOT NULL,
+    harm          TEXT,                            -- what a session does wrong today
+    evidence      TEXT NOT NULL,                   -- JSON [{ file, quote }]
+    checked       TEXT,                            -- what settled which side is right
+    owner_decides INTEGER NOT NULL DEFAULT 0,      -- only the user knows the answer
+    changes       TEXT NOT NULL,                   -- JSON [{ file, old, new | description | section, append }]
+    elsewhere     TEXT NOT NULL DEFAULT '[]',      -- JSON: files outside the set that say the old thing too
+    confidence    REAL,
+    status        TEXT NOT NULL,                   -- unchecked | waiting | refuted | applied | done | rejected | stale | reverted
+    note          TEXT,
+    batch         TEXT,                            -- the ledger batch that applied it (undo)
+    review_id     INTEGER,
+    created_at    INTEGER NOT NULL,
+    decided_at    INTEGER
+  );
+  CREATE INDEX findings_status ON findings(status);
+  `,
 ];
 
 export function openDb(explicitDir) {
@@ -399,14 +424,19 @@ export function monthStart(now = new Date()) {
   return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
 }
 
-/** What the month's own model calls cost, without the background copies (`fork_review`), which have a limit of their own. */
+/** What the month's own model calls cost, without the background copies (`fork_review`) and the whole-set reviews (`set_review`), which have limits of their own. */
 export function monthSpend(db, now = new Date()) {
-  return db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM reviews WHERE ts >= ? AND mode <> 'fork'").get(monthStart(now)).total;
+  return db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM reviews WHERE ts >= ? AND mode NOT IN ('fork', 'set')").get(monthStart(now)).total;
 }
 
 /** What the month's background copies cost. */
 export function monthForkSpend(db, now = new Date()) {
   return db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM reviews WHERE ts >= ? AND mode = 'fork'").get(monthStart(now)).total;
+}
+
+/** What the month's whole-set reviews cost. */
+export function monthSetSpend(db, now = new Date()) {
+  return db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM reviews WHERE ts >= ? AND mode = 'set'").get(monthStart(now)).total;
 }
 
 /** A review that failed is tried again after this long; one stopped by the budget, as soon as there is budget. */

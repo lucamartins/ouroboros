@@ -1,6 +1,7 @@
 // Daily upkeep, run by the worker (`--maintain`), started from SessionStart at most
 // once a day: archive learnings nobody uses, and trim any area whose budget is past
-// `consolidateAt`. Everything goes through the curator, so it is undoable.
+// `consolidateAt`. Everything goes through the curator, so it is undoable. Last, when the
+// option is on, it compares the files of one project (set-review.mjs), which writes nothing.
 import path from 'node:path';
 import { options } from './config.mjs';
 import { forget, indexEntriesIn, reconcile } from './curator.mjs';
@@ -13,6 +14,8 @@ const DAY = 86_400_000;
 const MIN_INTERVAL = 19 * 60 * 60 * 1000;
 /** A map update that has not finished after this long is taken as dead. */
 export const MAP_RUNNING_MS = 11 * 60 * 1000;
+/** The same for a whole-set review: two calls of up to 25 minutes. */
+export const SET_RUNNING_MS = 60 * 60 * 1000;
 const KEEP_CONFIDENCE = 0.7; // unused learnings at or above this are kept
 const TARGET_RATIO = 0.7; // consolidate down to 70% of a budget
 
@@ -104,13 +107,19 @@ export async function consolidate(db, settings, opts) {
 
 /** Whether a map update is running now. */
 export const mapRunning = (db, now = Date.now()) => now - (Number(getMeta(db, 'map_running')) || 0) < MAP_RUNNING_MS;
+/** Whether a whole-set review is running now. */
+export const setRunning = (db, now = Date.now()) => now - (Number(getMeta(db, 'set_running')) || 0) < SET_RUNNING_MS;
+
+/** Take the lock `key` (a time in `meta`) unless another process took it less than `ttl` ago. */
+function takeRun(db, key, ttl, now) {
+  return db.prepare(`INSERT INTO meta (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(meta.value AS INTEGER) < ?`).run(key, String(now), now - ttl).changes > 0;
+}
 
 /** Read what is new or changed for the knowledge map (map.mjs), one process at a time. */
 export async function refreshMap(db, { rebuild = false } = {}) {
   const now = Date.now();
-  const taken = db.prepare(`INSERT INTO meta (key, value) VALUES ('map_running', ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(meta.value AS INTEGER) < ?`).run(String(now), now - MAP_RUNNING_MS).changes > 0;
-  if (!taken) return { status: 'running' };
+  if (!takeRun(db, 'map_running', MAP_RUNNING_MS, now)) return { status: 'running' };
   try {
     // The dashboard's own view of the knowledge: the map places what the graph draws.
     const { createApi } = await import('../dashboard/api.mjs');
@@ -120,6 +129,22 @@ export async function refreshMap(db, { rebuild = false } = {}) {
     return r;
   } finally {
     setMeta(db, 'map_running', 0);
+  }
+}
+
+/**
+ * Compare the files of the project that is due, or of `region` now (set-review.mjs, §6.8),
+ * one process at a time. It reads the map, so it runs after the map was updated.
+ */
+export async function refreshSet(db, { region = null, dryRun = false, now = Date.now() } = {}) {
+  const { createApi } = await import('../dashboard/api.mjs');
+  const { reviewSet } = await import('./set-review.mjs');
+  if (dryRun) return reviewSet(db, createApi(db).knowledge(), { region, dryRun, now });
+  if (!takeRun(db, 'set_running', SET_RUNNING_MS, Date.now())) return { status: 'running' };
+  try {
+    return await reviewSet(db, createApi(db).knowledge(), { region, now });
+  } finally {
+    setMeta(db, 'set_running', 0);
   }
 }
 
@@ -165,6 +190,9 @@ export async function maintain(db, { force = false, now = Date.now() } = {}) {
   let map = null;
   try { map = await refreshMap(db); } catch (err) { logError(db, 'maintenance:map', err); }
   const pruned = pruneEvents(db, now);
+  // Last, since it can take minutes: with the map as it is now.
+  let set = null;
+  try { set = opts.setReview ? await refreshSet(db, { now }) : null; } catch (err) { logError(db, 'maintenance:set', err); }
   const archived = [...decayed, ...cons.archived];
   db.prepare('INSERT INTO maintenance (ts, kind, detail, archived, merged, cost_usd) VALUES (?, ?, ?, ?, ?, ?)')
     .run(now, 'daily', JSON.stringify({ decayed, trimmed: cons.archived }), archived.length, 0, cons.cost);
@@ -173,5 +201,5 @@ export async function maintain(db, { force = false, now = Date.now() } = {}) {
     ...(cons.archived.length ? [`🧹 archived ${cons.archived.length} to stay within budget: ${cons.archived.slice(0, 5).join('; ')}`] : []),
   ];
   if (lines.length) db.prepare('INSERT INTO notices (ts, session_id, text) VALUES (?, ?, ?)').run(now, 'maintenance', lines.join('\n'));
-  return { status: 'ok', decayed, trimmed: cons.archived, removed: reconciled.removed.map((l) => l.title), restored: reconciled.restored.map((l) => l.title), pruned, tidied, map, cost: cons.cost + (tidied?.cost || 0) + (map?.cost || 0) };
+  return { status: 'ok', decayed, trimmed: cons.archived, removed: reconciled.removed.map((l) => l.title), restored: reconciled.restored.map((l) => l.title), pruned, tidied, map, set, cost: cons.cost + (tidied?.cost || 0) + (map?.cost || 0) + (set?.cost || 0) };
 }

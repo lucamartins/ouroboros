@@ -854,24 +854,29 @@ function waitReason(item, actor, autonomy) {
 }
 
 /**
- * Write a validated changeset result (the whole new text of one knowledge file) in
- * its own transaction, through the ledger so it can be undone.
+ * Write the whole new text of knowledge files whose edits were validated, all of them or
+ * none, in one transaction and one ledger batch, so one undo reverts them together.
+ * `files`: [{ file, after, expectBefore, description }].
  */
-export function writeText(db, { file, after, title, why = null, confidence = 0.6, trigger = 'session_end', actor = 'background', sessionId = null, expectBefore, description = undefined }) {
-  const kind = knowledgeKind(file);
-  if (!PATCHABLE.has(kind)) return { status: 'rejected', reason: 'only memory, skill, rule and CLAUDE.md files can be changed' };
+export function writeTexts(db, { files, title, why = null, confidence = 0.6, trigger = 'session_end', actor = 'background', sessionId = null }) {
+  const kinds = files.map((f) => knowledgeKind(f.file));
+  if (!files.length || kinds.some((k) => !PATCHABLE.has(k))) return { status: 'rejected', reason: 'only memory, skill, rule and CLAUDE.md files can be changed' };
   const batch = new Batch(db, { actor, sessionId, title, why });
   try {
     db.exec('BEGIN IMMEDIATE');
-    // Read under the write lock: another writer may have changed the file meanwhile.
-    const before = readKnowledgeFile(file);
-    const refuse = (status, reason) => { db.exec('ROLLBACK'); return { status, reason }; };
-    if (before === null) return refuse('rejected', `file not found: ${file}`);
-    if (expectBefore !== undefined && before !== expectBefore) return refuse('stale', 'the file changed while the change was being prepared');
-    if (after === before) return refuse('rejected', 'changes nothing');
-    if (containsSecret(addedText(before, after))) return refuse('rejected', 'would add something that looks like a secret');
-    // A new description also replaces the memory's line in MEMORY.md, in the same batch.
-    const result = commitText(db, batch, { file, kind }, after, { title, confidence, trigger, description });
+    const refuse = (status, reason) => { batch.rollback(); db.exec('ROLLBACK'); return { status, reason }; };
+    let result = null;
+    for (const [i, { file, after, expectBefore, description }] of files.entries()) {
+      // Read under the write lock: another writer may have changed the file meanwhile.
+      const before = readKnowledgeFile(file);
+      if (before === null) return refuse('rejected', `file not found: ${file}`);
+      if (expectBefore !== undefined && before !== expectBefore) return refuse('stale', 'the file changed while the change was being prepared');
+      if (after === before) return refuse('rejected', 'changes nothing');
+      if (containsSecret(addedText(before, after))) return refuse('rejected', 'would add something that looks like a secret');
+      // A new description also replaces the memory's line in MEMORY.md, in the same batch.
+      const r = commitText(db, batch, { file, kind: kinds[i] }, after, { title, confidence, trigger, description });
+      result ||= r;
+    }
     batch.commit();
     db.exec('COMMIT');
     return { ...result, batch: batch.id };
@@ -881,6 +886,11 @@ export function writeText(db, { file, after, title, why = null, confidence = 0.6
     logError(db, 'curator:writeText', err);
     return { status: 'error', reason: String(err.message) };
   }
+}
+
+/** `writeTexts` for one file: how a changeset is written. */
+export function writeText(db, { file, after, expectBefore, description, ...rest }) {
+  return writeTexts(db, { files: [{ file, after, expectBefore, description }], ...rest });
 }
 
 /** Run one normalized item in its own transaction; a dry run undoes files and rows. */
@@ -1324,6 +1334,7 @@ export function undo(db, { id, last, batch } = {}) {
   const now = Date.now();
   db.prepare('UPDATE writes SET reverted_at = ? WHERE batch = ?').run(now, batchRow.batch);
   db.prepare("UPDATE changesets SET status = 'reverted', decided_at = ? WHERE batch = ?").run(now, batchRow.batch);
+  db.prepare("UPDATE findings SET status = 'reverted', decided_at = ? WHERE batch = ?").run(now, batchRow.batch);
   // What the user undid is a signal for later evaluations (past rejections).
   db.prepare(`UPDATE candidates SET outcome = 'undone', decided_at = ? WHERE outcome = 'patched'
     AND changeset_id IN (SELECT id FROM changesets WHERE batch = ?)`).run(now, batchRow.batch);

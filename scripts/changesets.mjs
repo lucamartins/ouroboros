@@ -17,6 +17,8 @@ export const MAX_GROWTH_CHARS = 6000;
 export const MAX_REMOVED_CHARS = 800;
 const MIN_OLD_CHARS = 4;
 const MAX_DESCRIPTION_CHARS = 300;
+/** Claude Code cuts a skill's description here; one already past MAX_DESCRIPTION_CHARS may be corrected up to it. */
+const HARD_DESCRIPTION_CHARS = 1024;
 
 /**
  * A knowledge file as people name it: a skill's SKILL.md by the skill ("acme-local"), a
@@ -87,11 +89,12 @@ export function removedWords(old, next) {
  * is a correction: it is marked `corrects` (which always waits for the user) and may
  * remove only a bounded amount; the frontmatter and headings are protected; the text
  * an edit adds may hold no secret; the file grows by a bounded amount.
+ * `maxRemoved` raises that amount for a change whose whole diff the user always reads.
  * Returns { after, applied, rejected: [{ edit, reason }] }; applied edits carry
  * `corrects: true` when they rewrite text (and `rewrites: true` when the caller had not
  * marked them as a correction).
  */
-export function applyEdits(text, edits) {
+export function applyEdits(text, edits, { maxRemoved = MAX_REMOVED_CHARS } = {}) {
   const original = String(text);
   let cur = original;
   const applied = [];
@@ -106,7 +109,8 @@ export function applyEdits(text, edits) {
       // The one frontmatter value an edit may change: a memory's or skill's one-line
       // description (a memory's line in MEMORY.md follows it). Always a correction.
       const d = String(e.description || '').replace(/\s+/g, ' ').trim();
-      if (!d || d.length > MAX_DESCRIPTION_CHARS) { reject('the description is empty or too long'); continue; }
+      const now = String(parseFrontmatter(cur).data.description || '').length;
+      if (!d || d.length > (now > MAX_DESCRIPTION_CHARS ? HARD_DESCRIPTION_CHARS : MAX_DESCRIPTION_CHARS)) { reject('the description is empty or too long'); continue; }
       next = setDescription(cur, d);
       if (next === cur) { reject('changes nothing'); continue; }
       const rest = (t) => { const { description, ...other } = parseFrontmatter(t).data; return JSON.stringify(other); };
@@ -143,7 +147,7 @@ export function applyEdits(text, edits) {
         // Rewriting text (even one word: "Run X" -> "Never run X") changes what the file
         // says: only a correction may do it, and a correction waits for the user.
         const removed = removedWords(old, repl).join(' ').length;
-        if (removed > MAX_REMOVED_CHARS) { reject(`removes too much text (${removed} chars)`); continue; }
+        if (removed > maxRemoved) { reject(`removes too much text (${removed} chars)`); continue; }
         if (!e.corrects) edit = { ...e, corrects: true, rewrites: true };
         added = addedText(old, repl) || repl;
       }

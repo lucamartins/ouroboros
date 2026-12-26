@@ -332,6 +332,11 @@ details.disclose > summary:hover, details.table-view > summary:hover { color: va
 .diff ins { text-decoration: none; background: var(--ins); color: var(--text); border-radius: 3px; }
 .diff del { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--critical) 70%, transparent); background: var(--del); color: var(--text-2); border-radius: 3px; }
 .diff-label { font-family: var(--font); font-size: 13px; color: var(--text-3); display: block; margin-bottom: 4px; }
+.finding-file { margin-top: var(--s4); }
+.finding-file .diffs { margin-top: 6px; }
+.quotes { list-style: none; margin: var(--s4) 0 0; padding: 0; display: grid; gap: var(--s3); max-width: 76ch; }
+.quotes li { display: grid; gap: 2px; font-size: 14.5px; overflow-wrap: anywhere; }
+.quotes q { color: var(--text-2); }
 .claims { list-style: none; margin: var(--s4) 0 0; padding: 0; border-top: 1px solid var(--grid); }
 .claims > li { padding: var(--s3) 0; border-bottom: 1px solid var(--grid); display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 4px var(--s2); }
 .claims > li:last-child { border-bottom: 0; padding-bottom: 0; }

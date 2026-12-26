@@ -460,8 +460,8 @@ function typedTurnsReached(db, sessionId, s, entries, every) {
 
 /**
  * What waits for the user, by kind, with the same rule as `inboxEntries` (inbox.mjs):
- * conflicts, pending or stale changes to files, queued items not part of a change, and
- * suggested fixes. With `project` (a project key), that project's entries and the global
+ * conflicts, pending or stale changes to files, queued items not part of a change,
+ * suggested fixes and what the whole-set review found. With `project` (a project key), that project's entries and the global
  * ones; without it, everything. The dashboard badge and the SessionStart hint use this.
  */
 export function inboxCounts(db, project = null) {
@@ -472,7 +472,9 @@ export function inboxCounts(db, project = null) {
   const changes = n(`SELECT COUNT(*) n FROM changesets WHERE ${mine} status IN ('pending', 'stale')`);
   const items = n(`SELECT COUNT(*) n FROM candidates WHERE ${mine} outcome = 'queued' AND changeset_id IS NULL`);
   const fixes = n(`SELECT COUNT(*) n FROM candidates WHERE ${mine} outcome = 'suggested'`);
-  return { conflicts, changes, items, fixes, total: conflicts + changes + items + fixes };
+  // A finding belongs to a region of the map: the project it was compared as, and those inside it.
+  const findings = db.prepare(`SELECT COUNT(*) n FROM findings WHERE status = 'waiting' ${project ? 'AND EXISTS (SELECT 1 FROM json_each(projects) WHERE value = ?)' : ''}`).get(...args).n;
+  return { conflicts, changes, items, fixes, findings, total: conflicts + changes + items + fixes + findings };
 }
 
 /** How many inbox entries wait for the user in a project (global entries included). */

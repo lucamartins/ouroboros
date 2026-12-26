@@ -2,6 +2,16 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.33.0 — 2026-12-26
+
+A project's files are compared with each other (DESIGN.md §6.8).
+
+- New option `set_review` (off by default because of its cost): once a week, for a project whose files changed, one review reads all its skills, rules, CLAUDE.md files and memories together, with your global CLAUDE.md, and looks for what only shows side by side: contradictions, copies that will drift apart, missing pointers, descriptions that open the wrong skill. A second review tries to refute each finding.
+- Nothing is changed on its own, whatever the autonomy: findings wait in the inbox with a quote from each file, what goes wrong today and the exact change. Approving one changes every file it names, or none; one undo reverts them all.
+- *Compare them now* on a project in the knowledge map runs it at any time, option on or off.
+- It has its own model (`set_review_model`, Opus) and monthly budget (`set_review_budget_usd`, US$ 30), shown in System.
+- A skill description already longer than 300 characters can be edited up to Claude Code's limit of 1,024.
+
 ## 0.32.0 — 2026-12-26
 
 A saved rule gets a pointer in the skill that was in use (DESIGN.md §6.6).

@@ -4,13 +4,15 @@
 //
 // Entry keys: "cf:<id>" a conflict with a written rule, "cs:<id>" a change to an existing
 // file (changeset), "it:<id>" a new item (memory or skill), "sg:<id>" a fix the
-// project could make once (suggested instead of learning a workaround).
+// project could make once (suggested instead of learning a workaround), "fd:<id>" what the
+// whole-set review found by reading a project's files together (it may change several).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.mjs';
 import { applyChangeset, applyEdits, claimsOf, fileDisplayName, getChangeset, hashText, rejectChangeset } from './changesets.mjs';
+import { applyFinding, closeFinding, FINDING_TYPES, fitChanges, getFinding, waitingFindings } from './findings.mjs';
 import { containsSecret, decideQueued, interimOf, writeText } from './curator.mjs';
 import { options } from './config.mjs';
 import { knowledgeKind } from './knowledge.mjs';
@@ -34,9 +36,9 @@ function oneLine(s, max = 160) {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
-/** Parse "cf:12" / "cs:5" / "it:33" / "sg:40"; a bare number is a queued item (dashboard keys). */
+/** Parse "cf:12" / "cs:5" / "it:33" / "sg:40" / "fd:7"; a bare number is a queued item (dashboard keys). */
 export function parseKey(key) {
-  const m = /^(cf|cs|it|sg):(\d+)$/.exec(String(key ?? '').trim());
+  const m = /^(cf|cs|it|sg|fd):(\d+)$/.exec(String(key ?? '').trim());
   if (m) return { type: m[1], id: Number(m[2]) };
   if (/^\d+$/.test(String(key ?? '').trim())) return { type: 'it', id: Number(key) };
   return null;
@@ -46,7 +48,7 @@ export function parseKey(key) {
 
 /**
  * What waits for the user, oldest session first: conflicts, changes to files, new items,
- * then suggested fixes. `project` (a directory) keeps the entries of that project and the
+ * then findings and suggested fixes. `project` (a directory) keeps the entries of that project and the
  * global ones.
  */
 export function inboxEntries(db, { project } = {}) {
@@ -79,14 +81,17 @@ export function inboxEntries(db, { project } = {}) {
     SELECT c.*, s.started_at session_started_at FROM candidates c LEFT JOIN sessions s ON s.id = c.session_id
     WHERE c.outcome = 'suggested' ORDER BY COALESCE(s.started_at, c.ts), c.id`).all().filter(mine)
     .map((c) => ({ key: `sg:${c.id}`, type: 'suggestion', title: c.title, project: c.project, cwd: c.cwd, at: started(c) }));
+  const findings = waitingFindings(db).filter((f) => !key || f.projects.includes(key))
+    .map((f) => ({ key: `fd:${f.id}`, type: 'finding', title: f.title, kind: f.type, files: [...new Set(f.evidence.map((e) => e.file))], project: f.project, cwd: f.cwd, at: f.created_at }));
   const byTime = (a, b) => a.at - b.at;
-  return [...conflicts.sort(byTime), ...changes.sort(byTime), ...items.sort(byTime), ...suggestions.sort(byTime)];
+  return [...conflicts.sort(byTime), ...changes.sort(byTime), ...items.sort(byTime), ...findings, ...suggestions.sort(byTime)];
 }
 
-const TYPE_LABEL = { conflict: 'Conflict', change: 'Change', item: 'New', suggestion: 'Suggested fix' };
+const TYPE_LABEL = { conflict: 'Conflict', change: 'Change', item: 'New', finding: 'Finding', suggestion: 'Suggested fix' };
 
 function where(e) {
   if (e.file) return e.file;
+  if (e.type === 'finding') return e.files.map((f) => fileDisplayName(f)).join(', ');
   if (e.type === 'item') {
     return `${e.kind}${e.memory_type ? ` · ${e.memory_type}` : ''}${e.cwd ? ` · ${path.basename(e.cwd)}` : ''}`;
   }
@@ -95,7 +100,7 @@ function where(e) {
 
 export function listText(entries) {
   if (!entries.length) return 'The inbox is empty.';
-  const NOUN = { conflict: ['conflict', 'conflicts'], change: ['change to a file', 'changes to files'], item: ['new item', 'new items'], suggestion: ['suggested fix', 'suggested fixes'] };
+  const NOUN = { conflict: ['conflict', 'conflicts'], change: ['change to a file', 'changes to files'], item: ['new item', 'new items'], finding: ['finding', 'findings'], suggestion: ['suggested fix', 'suggested fixes'] };
   const counts = Object.entries(entries.reduce((m, e) => ({ ...m, [e.type]: (m[e.type] || 0) + 1 }), {}))
     .map(([t, n]) => `${n} ${NOUN[t][n > 1 ? 1 : 0]}`);
   const lines = entries.map((e, i) => {
@@ -351,6 +356,7 @@ export function showEntry(db, key, { project } = {}) {
     ].filter((l) => l !== null);
     return { status: 'ok', key, type: 'change', file: cs.file, stale: cs.status === 'stale', edits, claims: claims.map((c) => c.id), text: text.join('\n') };
   }
+  if (k.type === 'fd') return showFinding(db, key, k.id, pos);
   const c = db.prepare('SELECT c.*, s.started_at session_started_at, s.cwd session_cwd FROM candidates c LEFT JOIN sessions s ON s.id = c.session_id WHERE c.id = ?').get(k.id);
   const expected = { cf: 'conflict', it: 'queued', sg: 'suggested' }[k.type];
   if (!c || c.outcome !== expected || (k.type === 'it' && c.changeset_id)) return { status: 'not_found', reason: `no ${{ cf: 'conflict', it: 'item', sg: 'suggested fix' }[k.type]} waiting with that id` };
@@ -419,6 +425,30 @@ export function showEntry(db, key, { project } = {}) {
   return { status: 'ok', key, type: 'item', item, text: text.join('\n') };
 }
 
+/** The card of a finding: what each file says, what goes wrong, and the diff of every file it changes. */
+function showFinding(db, key, id, pos) {
+  const f = getFinding(db, id);
+  if (!f || f.status !== 'waiting') return { status: 'not_found', reason: 'no finding waiting with that id' };
+  const fit = f.changes.length ? fitChanges(f.changes) : null;
+  const text = [
+    `${pos}${key} · Finding of the weekly comparison · ${FINDING_TYPES[f.type] || f.type}`,
+    `Finding: ${f.title}`,
+    `Goes wrong today: ${f.harm}`,
+    `Who decides: ${f.owner_decides ? 'you: the files cannot settle it' : 'checked by two readings, and nothing changes without you'}`,
+    '',
+    'What the files say:',
+    ...f.evidence.flatMap((e) => [`- ${shortPath(e.file)} — ${describeFile(e.file)}`, `  "${oneLine(e.quote, 600)}"`]),
+    f.checked ? `Checked: ${oneLine(f.checked, 800)}` : null,
+    f.note ? `Second reading: ${oneLine(f.note, 800)}` : null,
+    f.elsewhere.length ? `Also says the old thing, not changed by approving: ${f.elsewhere.map(shortPath).join(', ')}` : null,
+    '',
+    !fit ? 'No exact change is proposed: it takes a rewrite. Edit the files, then mark it done.'
+      : fit.error ? `The proposed change no longer fits: ${fit.error}`
+        : fit.files.map((x) => `Diff of ${shortPath(x.file)}:\n${unifiedDiff(x.before, x.after)}`).join('\n\n'),
+  ].filter((l) => l !== null);
+  return { status: 'ok', key, type: 'finding', changes: f.changes, text: text.join('\n') };
+}
+
 // ---------- decisions ----------
 
 function note(db, id, text) {
@@ -447,6 +477,7 @@ export function approve(db, key) {
     if (c?.changeset_id) return { status: 'changed', key: `cs:${c.changeset_id}`, changeset: c.changeset_id, reason: `this learning is now part of change cs:${c.changeset_id}: look at that change and approve it as a whole` };
     return decideQueued(db, k.id, true);
   }
+  if (k.type === 'fd') return applyFinding(db, k.id);
   if (k.type === 'cf') return { status: 'invalid', reason: 'a conflict is settled with resolve (keep or new)' };
   return { status: 'invalid', reason: 'a suggested fix is made in the project, then marked done or dismissed' };
 }
@@ -464,13 +495,15 @@ export function reject(db, key, { reason } = {}) {
   }
   if (k.type === 'cf') return resolveConflict(db, key, 'keep', { reason });
   if (k.type === 'sg') return dismiss(db, key, { reason });
+  if (k.type === 'fd') return closeFinding(db, k.id, 'rejected', reason && `(you: ${oneLine(reason, 300)})`);
   note(db, k.id, reason);
   return decideQueued(db, k.id, false);
 }
 
-/** Mark a suggested fix as handled: `done` (the user made it) or dismissed. */
+/** Mark a suggested fix or a finding as handled: `done` (the user made the change) or dismissed. */
 export function dismiss(db, key, { reason, done = false } = {}) {
   const k = parseKey(key);
+  if (k?.type === 'fd') return closeFinding(db, k.id, done ? 'done' : 'rejected', reason && `(you: ${oneLine(reason, 300)})`);
   if (!k || (k.type !== 'sg' && k.type !== 'it')) return { status: 'not_found', reason: `not a suggestion: ${key}` };
   note(db, k.id, done ? reason || 'fixed in the project' : reason);
   const r = db.prepare("UPDATE candidates SET outcome = ?, decided_at = ? WHERE id = ? AND outcome = 'suggested'").run(done ? 'fixed' : 'dismissed', Date.now(), k.id);
@@ -491,7 +524,7 @@ function tryEdits(file, edits) {
 /**
  * Approve a change with the user's version of it. For a change to a file (`cs:`) the
  * edits replace the proposed ones (`drop` lists learnings of it the user rejected); for a
- * new item (`it:`) the given fields replace the proposed ones (`replace: true` swaps the
+ * finding (`fd:`) they do too, each edit with its `file`. For a new item (`it:`) the given fields replace the proposed ones (`replace: true` swaps the
  * whole item, e.g. to route it to another file).
  */
 export function editAndApprove(db, key, { edits, drop = [], item, replace = false, reason } = {}) {
@@ -529,6 +562,7 @@ export function editAndApprove(db, key, { edits, drop = [], item, replace = fals
     note(db, c.id, reason || 'edited before approving');
     return { ...decideQueued(db, k.id, true), edited: true };
   }
+  if (k.type === 'fd') return { ...applyFinding(db, k.id, { changes: edits || [] }), edited: true };
   if (k.type === 'cf') return resolveConflict(db, key, 'new', { edits, reason });
   return { status: 'invalid', reason: 'a suggested fix is made in the project, not edited here' };
 }
@@ -583,6 +617,12 @@ export function previewEdit(db, key, { edits, item, replace = false } = {}) {
     if (t.error) return { status: 'invalid', reason: t.error };
     const rewrites = t.applied.some((e) => e.corrects);
     return { status: 'ok', text: `${file}${rewrites ? ' (rewrites existing text)' : ''}\n${unifiedDiff(t.current, t.after)}` };
+  }
+  if (k.type === 'fd') {
+    if (getFinding(db, k.id)?.status !== 'waiting') return { status: 'not_found', reason: 'no finding waiting with that id' };
+    const fit = fitChanges(edits);
+    if (fit.error) return { status: 'invalid', reason: fit.error };
+    return { status: 'ok', text: fit.files.map((x) => `${x.file}\n${unifiedDiff(x.before, x.after)}`).join('\n\n') };
   }
   if (k.type === 'it') {
     const c = db.prepare("SELECT * FROM candidates WHERE id = ? AND outcome = 'queued' AND changeset_id IS NULL").get(k.id);
@@ -651,7 +691,7 @@ async function main() {
       r = cmd === 'edit' ? editAndApprove(db, key, { ...input, reason: input.reason || reason })
         : resolveConflict(db, key, choice, { edits: input.edits, reason: input.reason || reason });
     } else {
-      console.log('usage: inbox.mjs list [--project <dir>] | show <key> | preview <key> (JSON on stdin) | approve <key> | reject <key> [--reason ..] | edit <key> (JSON on stdin) | resolve <cf:key> keep|new [JSON on stdin] | done <sg:key> | dismiss <sg:key>');
+      console.log('usage: inbox.mjs list [--project <dir>] | show <key> | preview <key> (JSON on stdin) | approve <key> | reject <key> [--reason ..] | edit <key> (JSON on stdin) | resolve <cf:key> keep|new [JSON on stdin] | done <sg:|fd:key> | dismiss <sg:key>');
       process.exitCode = 1;
       return;
     }

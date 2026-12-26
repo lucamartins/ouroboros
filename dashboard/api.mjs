@@ -9,8 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changesetView, fileDisplayName, getChangeset } from '../scripts/changesets.mjs';
-import { getMeta, monthForkSpend, monthSpend, monthStart } from '../scripts/db.mjs';
-import { actsThroughIndex, mapRunning } from '../scripts/maintenance.mjs';
+import { getMeta, monthForkSpend, monthSetSpend, monthSpend, monthStart } from '../scripts/db.mjs';
+import { actsThroughIndex, mapRunning, setRunning } from '../scripts/maintenance.mjs';
 import { loadSettings } from '../scripts/settings.mjs';
 import { storedOptions } from '../scripts/config.mjs';
 import { listInstructionFiles, listMemories, listPluginSkills, listSkills } from '../scripts/inventory.mjs';
@@ -19,6 +19,8 @@ import { inboxCounts, sessionContext } from '../scripts/hook.mjs';
 import { inboxEntries } from '../scripts/inbox.mjs';
 import { buildGraph, focusGraph } from '../scripts/graph.mjs';
 import { mapRows, placeItems, regionsOf } from '../scripts/map.mjs';
+import { findingView, getFinding } from '../scripts/findings.mjs';
+import { setState } from '../scripts/set-review.mjs';
 import { knowledgeFiles, knowledgeKind, skillDirOf } from '../scripts/knowledge.mjs';
 import { lineDiff } from '../scripts/textdiff.mjs';
 
@@ -312,7 +314,7 @@ function listOf(db, { select, from, where = [], args = [], order, limit, offset 
   return { rows, total };
 }
 
-const GROUP_LABEL = { 'new:memory': 'New memories', 'new:skill': 'New skills', 'new:preference': 'New preferences', fixes: 'Suggested fixes' };
+const GROUP_LABEL = { 'new:memory': 'New memories', 'new:skill': 'New skills', 'new:preference': 'New preferences', findings: 'Found comparing the files', fixes: 'Suggested fixes' };
 
 export function createApi(db) {
   // ---------- projects ----------
@@ -742,7 +744,7 @@ export function createApi(db) {
     for (const n of graph.nodes) {
       const region = n.project_id && n.scope !== 'global' ? regionOf(n.project_id) : null;
       if (!region) continue;
-      if (!regions.has(region)) regions.set(region, { id: region, name: known.get(region)?.name || region, inside: new Set() });
+      if (!regions.has(region)) regions.set(region, { id: region, dir: idx.byId.get(region)?.dir || known.get(region)?.dir || null, name: known.get(region)?.name || region, inside: new Set() });
       if (n.project_id !== region) regions.get(region).inside.add(n.project_name || n.project_id);
     }
     const sessions = {};
@@ -750,6 +752,12 @@ export function createApi(db) {
     const data = { ...graph, regions: [...regions.values()].map((r) => ({ ...r, inside: [...r.inside].sort() })), regionOf, sessions };
     graphCache.set(plugins, { at: Date.now(), data });
     return data;
+  }
+
+  /** When the files of a region were last compared (set-review.mjs), and what came of it. */
+  function setView(region) {
+    const { ts, status, found, kept, cost } = setState(db, region);
+    return ts || status ? { ts: ts || null, status, found, kept, cost } : null;
   }
 
   /** The graph with every item in its place on the map, as the page draws it. */
@@ -763,11 +771,13 @@ export function createApi(db) {
     const opts = storedOptions();
     return {
       nodes: nodes.map(({ file, usesBy, ...n }) => ({ ...n, path: tilde(file), place: places.get(n.id) })),
-      edges, stats, regions,
+      edges, stats,
+      regions: regions.map(({ dir, ...r }) => ({ ...r, compared: setView(r.id) })),
       map: {
         // Of what an update reads: the plugin skills shown only on request are not.
         waiting: knowledge().nodes.filter((n) => !(n.kind === 'reference' && n.parent) && !rows.get(n.id)?.hash).length,
         running: mapRunning(db), last,
+        comparing: setRunning(db), compareWeekly: !!opts?.setReview, compareOff: !!opts && !opts.learning,
         off: !!opts && (!opts.learning || !opts.backgroundReview),
       },
     };
@@ -780,7 +790,7 @@ export function createApi(db) {
     const idx = projects();
     return inboxEntries(db).map((e) => {
       const pid = idx.idOf(e.project) || '';
-      const gkey = e.type === 'suggestion' ? 'fixes' : e.file ? `file:${normalize(e.file)}` : `new:${e.kind}`;
+      const gkey = e.type === 'suggestion' ? 'fixes' : e.type === 'finding' ? 'findings' : e.file ? `file:${normalize(e.file)}` : `new:${e.kind}`;
       return { ...e, pid, gkey, gid: `${pid}|${gkey}` };
     }).filter((e) => (!project || e.pid === project) && (!group || e.gid === group));
   }
@@ -815,6 +825,9 @@ export function createApi(db) {
       else if (e.type === 'change') {
         const cs = getChangeset(db, id);
         row = cs ? { ...changesetView(db, cs), project: cs.project, cwd: cs.cwd } : null;
+      } else if (e.type === 'finding') {
+        const f = getFinding(db, id);
+        row = f ? { ...findingView(f), project: f.project, cwd: f.cwd } : null;
       } else {
         const r = items.get(id);
         if (r) {
@@ -845,6 +858,7 @@ export function createApi(db) {
         items: inbox.items,
         changes: inbox.changes,
         fixes: inbox.fixes,
+        findings: inbox.findings,
         total: inbox.total,
       };
     },
@@ -984,7 +998,7 @@ export function createApi(db) {
       const contextChars = opts?.learning === false ? 0 : (overheadChars() || 0);
       return {
         days,
-        month: { usd: monthSpend(db), budget: opts?.monthlyBudgetUsd ?? null, forkUsd: monthForkSpend(db), forkBudget: opts?.forkReview ? opts.forkReviewBudgetUsd ?? null : null },
+        month: { usd: monthSpend(db), budget: opts?.monthlyBudgetUsd ?? null, forkUsd: monthForkSpend(db), forkBudget: opts?.forkReview ? opts.forkReviewBudgetUsd ?? null : null, setUsd: monthSetSpend(db), setBudget: opts?.setReview ? opts.setReviewBudgetUsd ?? null : null },
         byMode,
         series: [...series.values()],
         inloop: yieldOf('inloop'),
@@ -1058,7 +1072,7 @@ export function createApi(db) {
         misses,
         learned: { ...learned, patchedNative, enabledAt },
         maintenance: db.prepare('SELECT ts, archived, merged, cost_usd FROM maintenance ORDER BY id DESC LIMIT 1').get() || null,
-        cost: { month: monthSpend(db), forks: monthForkSpend(db), forkBudget: opts?.forkReview ? opts.forkReviewBudgetUsd ?? null : null, budget: opts?.monthlyBudgetUsd ?? null, monthStart: monthStart() },
+        cost: { month: monthSpend(db), forks: monthForkSpend(db), forkBudget: opts?.forkReview ? opts.forkReviewBudgetUsd ?? null : null, sets: monthSetSpend(db), setBudget: opts?.setReview ? opts.setReviewBudgetUsd ?? null : null, budget: opts?.monthlyBudgetUsd ?? null, monthStart: monthStart() },
         options: opts,
         series: daily,
       };
@@ -1159,7 +1173,7 @@ export function createApi(db) {
       const count = (t) => list.filter((e) => e.type === t).length;
       return {
         total: list.length,
-        counts: { conflicts: count('conflict'), changes: count('change'), items: count('item'), fixes: count('suggestion') },
+        counts: { conflicts: count('conflict'), changes: count('change'), items: count('item'), fixes: count('suggestion'), findings: count('finding') },
         approvable: list.filter(approvable).length,
         rejectable: list.filter(rejectable).length,
         unchecked: list.filter((e) => (e.type === 'item' && !e.evaluated) || (e.type === 'change' && e.stale)).length,

@@ -377,6 +377,7 @@ const ACTION_LABEL = {
     : r.status === 'duplicate' ? `Already saved${r.target ? ` in ${r.target}` : ''}: nothing new was written, and the entry left the inbox` : sentence(r)),
   reject: (r) => (r.status === 'rejected_by_user' ? (r.recompose ? 'Removed; the rest of the change was composed again' : 'Rejected') : sentence(r)),
   triage_queue: (r) => (r.status !== 'done' ? sentence(r) : `Checked ${fmt.int(r.total)}${r.recomposed ? ` and recomposed ${r.recomposed}` : ''}: ${fmt.int(r.kept)} new, ${fmt.int(r.routed)} to files, ${fmt.int(r.dropped)} dropped, ${fmt.int(r.merged)} merged, ${fmt.int(r.suggested)} fixes (${fmt.usd(r.cost)})`),
+  finding_done: (r) => (r.status === 'fixed' ? 'Marked as done' : sentence(r)),
   dismiss: (r) => (r.status === 'dismissed' ? 'Dismissed' : sentence(r)),
   resolve_conflict: (r) => (r.status === 'composed' ? `Composed as a change to approve: ${r.title}` : r.status === 'rejected_by_user' ? 'The current rule stands' : sentence(r)),
   restore: (r) => (r.status === 'restored' ? 'Back in the inbox' : sentence(r)),
@@ -694,6 +695,25 @@ function wordDiff(a, b) {
   }
   while (i < A.length) push('-', A[i++]);
   while (j < B.length) push('+', B[j++]);
+  return legible(out);
+}
+
+/** A word or two shared by chance inside a rewrite make it unreadable: show old, then new, whole. */
+function legible(parts) {
+  const out = [];
+  let was = '';
+  let now = '';
+  const flush = () => {
+    if (was) out.push({ op: '-', text: was });
+    if (now) out.push({ op: '+', text: now });
+    was = now = '';
+  };
+  parts.forEach((p, i) => {
+    if (p.op === '-') was += p.text;
+    else if (p.op === '+') now += p.text;
+    else if (i > 0 && i < parts.length - 1 && p.text.trim().split(/\s+/).length < 4) { was += p.text; now += p.text; } else { flush(); out.push(p); }
+  });
+  flush();
   return out;
 }
 
@@ -791,7 +811,32 @@ function fixRow(f) {
       actionButton('Learn it instead', 'restore', f.id, { small: true, variant: 'quiet', title: 'Treat it as a learning after all' })));
 }
 
-const CARD = { conflict: conflictCard, change: changeCard, item: itemCard };
+/** What the weekly comparison found: what each file says, what goes wrong, and the change to every file. */
+function findingCard(f) {
+  const ready = f.files.length > 0;
+  return h('article', { class: `item${f.problem ? ' attention' : ''}`, 'data-entry': f.key },
+    itemTitle(f.title),
+    h('div', { class: 'item-meta' },
+      pill(f.label, f.kind === 'contradiction' ? 'warn' : 'accent', f.kind === 'contradiction' ? 'warn' : 'info'),
+      f.yours ? pill('Only you can tell') : null,
+      h('span', {}, `${projectName(f)} · ${fmt.datetime(f.created_at)}`)),
+    h('div', { class: 'item-body' }, clampText(f.harm)),
+    h('ul', { class: 'quotes', 'aria-label': 'What the files say' }, f.evidence.map((e) => h('li', {},
+      h('span', { class: 'path', title: tilde(e.file) }, fileLabel(e.file).dir, fileLabel(e.file).name),
+      h('q', {}, e.quote)))),
+    f.checked || f.note ? keyed(disclose('How it was checked', h('div', { class: 'evidence' }, f.checked, f.note ? h('p', {}, h('b', {}, 'Second reading: '), f.note) : null)), `ev:${f.key}`) : null,
+    f.problem ? h('div', { class: 'callout' }, icon('alert'), h('div', {}, h('b', {}, 'The change no longer fits. '), f.problem))
+      : !ready ? h('div', { class: 'callout info' }, icon('info'), 'It takes a rewrite, so no exact change is proposed. Ask Claude for it with /ouroboros:inbox, or make it yourself.') : null,
+    f.elsewhere.length ? h('div', { class: 'callout info' }, icon('info'), h('div', {}, h('b', {}, 'Also says the old thing, and is not changed here: '), f.elsewhere.map(tilde).join(', '))) : null,
+    f.files.map((x) => h('div', { class: 'finding-file' }, h('div', { class: 'path', title: tilde(x.file) }, tilde(x.file)), h('div', { class: 'diffs' }, x.edits.map(editDiff)))),
+    h('div', { class: 'item-foot' },
+      h('div', { class: 'btn-row' },
+        ready ? actionButton(f.files.length > 1 ? `Change ${f.files.length} files` : 'Approve change', 'approve', f.key, { variant: 'primary', iconName: 'check' })
+          : actionButton('Done', 'finding_done', f.id, { title: 'You already changed the files' }),
+        actionButton('Reject', 'reject', f.key, { confirmText: 'Reject it?', title: 'It is not proposed again' }))));
+}
+
+const CARD = { conflict: conflictCard, change: changeCard, item: itemCard, finding: findingCard };
 
 function inboxGroup(g) {
   const fixes = g.id.endsWith('|fixes');
@@ -835,7 +880,7 @@ async function renderInbox() {
 
   const filter = projectFilter();
   const c = data.counts;
-  const summary = h('p', { class: 'toolbar-note' }, [[c.conflicts, 'conflict'], [c.changes, 'change to a file', 'changes to files'], [c.items, 'new item'], [c.fixes, 'suggested fix', 'suggested fixes']]
+  const summary = h('p', { class: 'toolbar-note' }, [[c.conflicts, 'conflict'], [c.changes, 'change to a file', 'changes to files'], [c.items, 'new item'], [c.findings, 'finding'], [c.fixes, 'suggested fix', 'suggested fixes']]
     .filter(([n]) => n).map(([n, one, many]) => fmt.plural(n, one, many)).join(' · '));
   const toolbar = h('div', { class: 'toolbar' }, data.total ? summary : h('span'), filter);
 
@@ -848,6 +893,7 @@ async function renderInbox() {
     h('dt', {}, 'Conflict'), h('dd', {}, 'Contradicts a rule already written, or another learning, and nothing in the project settles which is right. Nothing was written.'),
     h('dt', {}, 'Change to a file'), h('dd', {}, 'Every learning for one file gathered into one edit, shown as a diff. Approving applies it to the current file; Undo in Knowledge reverts it.'),
     h('dt', {}, 'New item'), h('dd', {}, 'A new memory or skill. No existing file owned its topic.'),
+    h('dt', {}, 'Finding'), h('dd', {}, 'Something that only shows when a project\u2019s files are read together: two rules that contradict each other, a copy that will drift, a missing pointer. Approving changes every file it names; one Undo reverts them all.'),
     h('dt', {}, 'Suggested fix'), h('dd', {}, 'A workaround the project could remove with one change. It is not learned; fix it, or learn it anyway.'))), 'inbox:legend');
 
   const strip = data.projects.length > 1 ? h('nav', { class: 'summary-strip', 'aria-label': 'Projects in the inbox' }, data.projects.map((p) =>
@@ -979,7 +1025,7 @@ async function renderOverview() {
   const waiting = inboxTotal();
   const [headline, text] = homeHeadline(d);
 
-  const budget = failed(o) ? 0 : (o.cost.budget || 0) + (o.cost.forkBudget || 0);
+  const budget = failed(o) ? 0 : (o.cost.budget || 0) + (o.cost.forkBudget || 0) + (o.cost.setBudget || 0);
   const repeated = failed(rep) ? null : fact('Saved rules you repeated', fmt.int(rep.total),
     !rep.now.turns && rep.unchecked ? 'not checked yet' : rep.unchecked ? `${fmt.plural(rep.unchecked, 'session')} not checked yet` : `in ${fmt.plural(rep.now.sessions, 'session')}`, '#system/effect');
   const hero = h('section', { class: 'hero' },
@@ -991,7 +1037,7 @@ async function renderOverview() {
       h('dl', { class: 'hero-facts' },
         repeated,
         fact('Undone by you', fmt.int(d.undone), `of ${fmt.int(d.saved + d.undone)}`, '#learned?undone=1'),
-        failed(o) ? null : fact('Cost this month', fmt.usd((o.cost.month || 0) + (o.cost.forks || 0)), budget ? `of ${fmt.usd(budget).replace(/\.00$/, '')}` : null, '#system/cost')),
+        failed(o) ? null : fact('Cost this month', fmt.usd((o.cost.month || 0) + (o.cost.forks || 0) + (o.cost.sets || 0)), budget ? `of ${fmt.usd(budget).replace(/\.00$/, '')}` : null, '#system/cost')),
       h('div', { class: 'ring-key' },
         h('span', {}, h('i', { class: 'key-saved' }), 'Outside: lessons saved that day'),
         h('span', {}, h('i', { class: 'key-used' }), 'Inside: sessions that used a lesson')),
@@ -1567,6 +1613,13 @@ async function updateMapNow(rebuild) {
   } catch (err) { toast(err.message, true); }
 }
 
+async function compareNow(region) {
+  try {
+    const r = await act('set_review', region);
+    toast(r.status === 'started' ? 'Claude is reading the files together. What it finds goes to the inbox in 5 to 10 minutes.' : r.status === 'running' ? 'A comparison is already running. Try again when it ends.' : sentence(r), !['started', 'running'].includes(r.status));
+  } catch (err) { toast(err.message, true); }
+}
+
 function drawGraph({ nodes, edges, all, holder, side, focus, open, folding, familyOf, revealable, focusOn }) {
   // Kept while the page is open: where everything was, to move from there, and the view.
   const saved = (state.graphPos ||= new Map());
@@ -1934,6 +1987,7 @@ function drawGraph({ nodes, edges, all, holder, side, focus, open, folding, fami
       h('div', { class: 'graph-side-head' }, h('h2', {}, g.name), closeButton()),
       h('p', { class: 'muted' }, g.level === 'subject' ? `${fmt.plural(g.items.length, 'item')} in ${regionName(g.region)}`
         : [fmt.plural(g.items.length, 'item'), g.inside.length ? `includes ${g.inside.join(', ')}` : null].filter(Boolean).join(' · ')),
+      g.level === 'region' && g.id !== GENERAL_REGION ? compareState(g) : null,
       ...sections.map((x) => h('section', { class: 'graph-browse' },
         g.level === 'region' ? h('h3', {}, x.name, h('span', { class: 'n' }, fmt.int(x.items.length))) : null,
         h('ul', { class: 'graph-list' }, x.items.map((n) => h('li', {}, itemButton(n)))))),
@@ -1948,6 +2002,21 @@ function drawGraph({ nodes, edges, all, holder, side, focus, open, folding, fami
     if (m.off) return m.waiting ? h('p', { class: 'graph-map muted small-text' }, `${fmt.plural(m.waiting, 'item')} not read: background reviews are off, so the map is not updated.`) : null;
     if (m.waiting) return h('p', { class: 'graph-map muted small-text' }, `${fmt.plural(m.waiting, 'item')} not read yet. The map is updated once a day. `, button('Update it now', false, 'Claude reads only what is new or changed'));
     return h('p', { class: 'graph-map muted small-text' }, m.last?.ts ? `Map checked ${fmt.when(m.last.ts)}. ` : '', button('Rebuild it', true, 'Claude reads every item again and chooses new subjects; your own choices stay'));
+  }
+
+  /** When a project's files were last compared with each other, and the button to do it now. */
+  function compareState(g) {
+    const m = all.map;
+    const line = (...x) => h('p', { class: 'graph-map muted small-text' }, ...x);
+    if (m.comparing) return line('Claude is reading a project\u2019s files together. It takes 5 to 10 minutes; what it finds goes to the inbox.');
+    if (m.compareOff) return null;
+    const c = all.regions.find((r) => r.id === g.id)?.compared;
+    const said = c?.status === 'failed' ? 'The last comparison failed (System \u203a Health). '
+      : c?.ts ? `Files compared ${fmt.when(c.ts)}: ${c.kept ? fmt.plural(c.kept, 'finding') : 'nothing found'}, ${fmt.usd(c.cost)}. ` : 'Its files were never compared with each other. ';
+    return line(said, h('button', {
+      type: 'button', class: 'linklike', 'data-fk': 'compare', title: 'Looks for contradictions, copies and missing pointers. Nothing is changed: findings go to the inbox.',
+      onclick: () => compareNow(g.id),
+    }, 'Compare them now'), ' (about US$ 6 with 65 files)', m.compareWeekly ? '. Also once a week when something changed.' : '.');
   }
 
   function summaryPanel() {
@@ -2051,7 +2120,7 @@ const ACTIVITY_LISTS = {
     note: 'In-session reviews run inside your session and use your plan; the others are isolated Haiku calls billed per use.',
     columns: [
       { label: 'When', sort: 'date', render: (r) => fmt.datetime(r.ts) },
-      { label: 'Kind', render: (r) => cellMain(r.mode === 'inloop' ? 'In-session' : r.mode === 'fork' ? 'Background copy' : r.mode === 'background' ? 'End of session' : r.mode === 'corrections' ? 'Correction count' : r.mode === 'repeats' ? 'Repeated rules' : r.mode === 'maintenance' ? 'Maintenance' : r.mode, r.trigger) },
+      { label: 'Kind', render: (r) => cellMain(r.mode === 'inloop' ? 'In-session' : r.mode === 'fork' ? 'Background copy' : r.mode === 'background' ? 'End of session' : r.mode === 'corrections' ? 'Correction count' : r.mode === 'repeats' ? 'Repeated rules' : r.mode === 'maintenance' ? 'Maintenance' : r.mode === 'set' ? 'Comparison of files' : r.mode, r.trigger) },
       { label: 'Project', render: (r) => projectName(r) },
       { label: 'Status', render: (r) => h('span', { title: r.detail || '' }, reviewState(r.status)) },
       { label: 'Turns', num: true, render: (r) => fmt.int(r.turns_reviewed) },
@@ -2207,7 +2276,8 @@ async function renderSystem() {
         h('div', { class: 'big' }, fmt.usd(c.month.usd)),
         c.month.budget ? meter(c.month.usd, c.month.budget, { label: 'Monthly budget used' }) : null,
         h('p', {}, c.month.budget ? `of ${fmt.usd(c.month.budget)}; reviews pause for the month when it is reached` : 'budget not reported yet'),
-        c.month.forkBudget ? h('p', { class: 'small faint' }, `Background copies, with a budget of their own: ${fmt.usd(c.month.forkUsd)} of ${fmt.usd(c.month.forkBudget)}`) : null));
+        c.month.forkBudget ? h('p', { class: 'small faint' }, `Background copies, with a budget of their own: ${fmt.usd(c.month.forkUsd)} of ${fmt.usd(c.month.forkBudget)}`) : null,
+        c.month.setBudget || c.month.setUsd ? h('p', { class: 'small faint' }, `Comparisons of a project's files, with a budget of their own: ${fmt.usd(c.month.setUsd)}${c.month.setBudget ? ` of ${fmt.usd(c.month.setBudget)}` : ''}`) : null));
   }
 
   // Learning quality: what the knowledge check did, and how you judged it.
