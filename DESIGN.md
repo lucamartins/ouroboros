@@ -344,7 +344,7 @@ Every other review sees one conversation and the few files it touched. Two files
 - **Not twice.** Earlier findings (waiting, rejected, refuted, undone) are named in the prompt, and code drops a new one about the same files with much the same title. One that waits is closed when its quotes or its change no longer fit the files.
 - **Cost.** It has its own budget because one run costs as much as months of the other reviews.
 
-Measured before it was built: on a real project with 65 files (570,000 characters) one Opus reading reported 15 findings for US$ 3.15. Checked by hand against the files and the code, 13 were right, 1 was a choice only the user could make and 1 was wrong. That one, and corrections needed to some of the proposed changes, are why there is a second reading. As built, on the same project after most of those fixes: 15 findings, 12 kept, US$ 5.78 for both readings. The three it refuted were already prevented by a file the session loads; it corrected the change of several others.
+Measured before it was built: on a real project with 65 files (570,000 characters) one Opus reading reported 15 findings for US$ 3.15. Checked by hand against the files and the code, 13 were worth fixing, 1 was a choice only the user could make and 1 was too weak to act on; none was wrong. The weak one, and what a wrong one would cost the user, are why there is a second reading. As built, on the same project after most of those fixes: 15 findings, 12 kept, US$ 5.78 for both readings. The three it refuted were already prevented by a file the session loads; it corrected the change of several others.
 
 ## 7. Curation and write policy
 
