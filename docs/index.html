@@ -8,12 +8,10 @@
   <meta property="og:title" content="Ouroboros — self-learning for Claude Code">
   <meta property="og:description" content="Teach Claude Code once. Ouroboros turns your sessions into memories and skills, with a local dashboard of what it learned and what it costs.">
   <meta property="og:image" content="https://lucamartins.github.io/ouroboros/screenshots/overview.png">
-  <meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f4f3ef" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a1411" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#eef2f0" media="(prefers-color-scheme: light)">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&display=swap">
+  <link rel="preload" href="geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
 </head>
@@ -66,12 +64,7 @@
 
         <figure class="loop-demo" aria-label="Example: how a correction becomes a learning">
           <div class="ring">
-            <svg class="ring-art" viewBox="0 0 440 440" aria-hidden="true">
-              <circle class="ring-track" cx="220" cy="220" r="170"/>
-              <path class="ring-arc" d="M220 50a170 170 0 1 1-160.1 113.3"/>
-              <path class="ring-head" d="M40.4 136 59.9 163.3l30.4-12.5"/>
-              <g class="ring-dot" data-dot><circle cx="220" cy="50" r="11"/></g>
-            </svg>
+            <svg class="ring-art" viewBox="-220 -220 440 440" aria-hidden="true" data-ring></svg>
             <ol class="stations">
               <li><button type="button" class="station s0" data-step="0">You correct</button></li>
               <li><button type="button" class="station s1" data-step="1">Claude reviews</button></li>
@@ -98,7 +91,7 @@
               </div>
             </div>
           </div>
-          <figcaption>An example session, not a recording.</figcaption>
+          <figcaption><span class="key"><i></i>Outside: a lesson learned</span><span class="key key-used"><i></i>Inside: a session using it</span><span>An example, not a recording.</span></figcaption>
         </figure>
       </div>
     </section>
@@ -120,15 +113,15 @@
           </li>
           <li>
             <h3>Every 10 turns</h3>
-            <p>Claude reviews only the turns since the last review. Right after a fix that took several tries, it reviews sooner, while the working path is fresh.</p>
+            <p>Claude reviews the turns since the last review, sooner after a fix that took several tries. If you prefer, a read-only copy of the session does it in the background while you work.</p>
           </li>
           <li>
             <h3>Session end</h3>
-            <p>An isolated Haiku call reviews whatever was not reviewed yet: no tools, no MCP servers, typically well under a cent.</p>
+            <p>One isolated call reviews what was not reviewed yet: no tools, no MCP servers, typically well under a cent with Haiku.</p>
           </li>
           <li>
             <h3>Every day</h3>
-            <p>Maintenance archives what nobody uses and consolidates what grew past its budget. Archived, never deleted.</p>
+            <p>Maintenance archives what nobody uses, never deleting it, consolidates what grew past its budget and keeps the knowledge map current.</p>
           </li>
         </ol>
       </div>
@@ -166,7 +159,10 @@
             <li><strong>Your call how much runs alone.</strong> <code>full</code>, <code>auto</code>, <code>hybrid</code> or <code>queue</code>: from writing everything right away to holding everything for approval.</li>
           </ul>
           <figure class="shot">
-            <img src="screenshots/inbox.png" width="2880" height="1800" loading="lazy" alt="The Ouroboros inbox: a pending addition to a rule file and to the global CLAUDE.md, each shown as a diff with Approve and Reject.">
+            <picture>
+              <source srcset="screenshots/inbox-dark.png" media="(prefers-color-scheme: dark)">
+              <img src="screenshots/inbox.png" width="2880" height="1800" loading="lazy" alt="The Ouroboros inbox: a pending addition to a rule file and to the global CLAUDE.md, each shown as a diff with Approve and Reject.">
+            </picture>
             <figcaption>The inbox. Demo data.</figcaption>
           </figure>
         </div>
@@ -178,16 +174,22 @@
         <h2 id="dash-title">See whether it is working.</h2>
         <p class="section-lede">A local dashboard shows what Claude learned and why, how many sessions used it, what nothing uses, and what it costs. It also answers the harder question: are you correcting Claude less since learning turned on?</p>
         <figure class="shot shot-wide">
-          <img src="screenshots/overview.png" width="2880" height="1800" loading="lazy" alt="The Ouroboros home page: a ring with the lessons saved and the sessions that used one, day by day, then the newest lessons and the skills sessions lean on.">
+          <picture>
+            <source srcset="screenshots/overview-dark.png" media="(prefers-color-scheme: dark)">
+            <img src="screenshots/overview.png" width="2880" height="1800" loading="lazy" alt="The Ouroboros home page: a ring with the lessons saved and the sessions that used one, day by day, then the newest lessons and the skills sessions lean on.">
+          </picture>
           <figcaption>Home: lessons saved each day, and the sessions that used one. Demo data.</figcaption>
         </figure>
         <div class="split split-graph">
           <div>
             <h3>Your knowledge, as a map.</h3>
-            <p>Skills, memories and instruction files, grouped by the project they serve and by subject, wherever the file is, with the links, mentions and shared use between them. Broken links and items nothing connects to stand out, so you know what to merge or retire.</p>
+            <p>Skills, memories and instruction files, grouped by the project they serve and by subject, wherever the file is, with the links, mentions and shared use between them. Claude reads each one and says where it belongs and why; move it if you disagree. Broken links and items nothing connects to are listed, so you know what to merge or retire.</p>
           </div>
           <figure class="shot">
-            <img src="screenshots/graph.png" width="2880" height="2260" loading="lazy" alt="The knowledge map: a circle per project, in it one per subject, with the skills and memories inside and their strongest connections.">
+            <picture>
+              <source srcset="screenshots/graph-dark.png" media="(prefers-color-scheme: dark)">
+              <img src="screenshots/graph.png" width="2880" height="2260" loading="lazy" alt="The knowledge map: a circle per project, in it one per subject, with the skills and memories inside and their strongest connections.">
+            </picture>
             <figcaption>Knowledge map. Demo data.</figcaption>
           </figure>
         </div>
@@ -210,10 +212,11 @@
 
     <section class="commands" aria-labelledby="commands-title">
       <div class="wrap">
-        <h2 id="commands-title">Six commands. Most days you need none.</h2>
+        <h2 id="commands-title">Seven commands. Most days you need none.</h2>
         <ul class="cmd-list">
           <li><code>/ouroboros:learn</code><span>Save what this session taught, now.</span></li>
-          <li><code>/ouroboros:inbox</code><span>Go through what waits for you, in the conversation.</span></li>
+          <li><code>/ouroboros:inbox</code><span>Decide on what waits for you.</span></li>
+          <li><code>/ouroboros:search</code><span>Search what was said in past sessions.</span></li>
           <li><code>/ouroboros:undo</code><span>Revert the last write, or a given one.</span></li>
           <li><code>/ouroboros:forget</code><span>Archive a learning so it stops loading.</span></li>
           <li><code>/ouroboros:dashboard</code><span>Open the local dashboard.</span></li>
@@ -229,7 +232,7 @@
           <p>Install it, work as usual, and open the dashboard in a week.</p>
         </div>
         <div>
-          <div class="install install-on-blue">
+          <div class="install install-on-field">
             <div class="install-head">
               <span>Install in Claude Code</span>
               <button class="copy" type="button" data-copy="/plugin marketplace add lucamartins/ouroboros&#10;/plugin install ouroboros@ouroboros">
