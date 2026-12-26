@@ -3,14 +3,16 @@
 //
 // Pages, one question each:
 //   Inbox      what waits for your decision (grouped by project, then by target file)
-//   Overview   is learning working? (saved rules repeated, corrections before/after, use, cost)
-//   Knowledge  what Claude knows (learned items, skills, memories, instruction files,
+//   Home       is it working? (lessons saved and used, skills leaned on, what is idle, review yield);
+//              its hash stays `#overview`
+//   Learned    every lesson, by day, with what it changed and undo
+//   Knowledge  what Claude knows (skills, memories, instruction files,
 //              and a graph of how they connect)
 //   Activity   what happened (sessions, reviews, proposals, dropped, corrections)
-//   System     health and cost (capture, reviewer, quality, budgets, problems)
+//   System     effect, health and cost (corrections, capture, reviewer, quality, budgets, problems)
 //
 // Page state lives in the URL hash: `#<tab>[/<segment or anchor>][?filters]`, e.g.
-// `#knowledge/learned?q=deploy&project=…` or `#activity/proposals?kind=skill&days=90`.
+// `#learned?q=deploy&project=…` or `#activity/proposals?kind=skill&days=90`.
 // Lists are paged by the server ("Showing 50 of 1,240" and "Load more").
 
 import * as d3 from './d3.min.js';
@@ -301,7 +303,7 @@ const param = (k, fallback = '') => state.nav.params.get(k) ?? fallback;
 function paintNavLinks() {
   const project = state.nav.params.get('project');
   for (const a of document.querySelectorAll('.tabs a')) {
-    const keepsProject = ['inbox', 'knowledge', 'activity'].includes(a.dataset.tab);
+    const keepsProject = ['inbox', 'learned', 'knowledge', 'activity'].includes(a.dataset.tab);
     a.setAttribute('href', `#${a.dataset.tab}${project && keepsProject ? `?project=${encodeURIComponent(project)}` : ''}`);
   }
 }
@@ -871,95 +873,205 @@ function jumpTo(id) {
 
 // ---------- Overview ----------
 async function overviewData() {
-  return settle([api('overview', { days: state.days }), api('value', { days: state.days }), api('recent', { limit: 8 }), api('repeated', { days: state.days })]);
+  return settle([api('home', { days: state.days }), api('overview', { days: state.days }), api('repeated', { days: state.days })]);
 }
 
+/** How a lesson came to be saved, for a sentence. */
+const LEARNED_HOW = { inloop: 'during the session', background: 'by a review', requested: 'because you asked', manual: 'approved by you' };
+
+/** The first sentence of the reason, without the "- <title>:" some older reviews start it with. */
+function shortWhy(why, title) {
+  let t = String(why || '').replace(/^[-*]\s+/, '').trim();
+  if (title && t.startsWith(`${title}:`)) t = t.slice(title.length + 1).trim();
+  const first = t.split(/(?<=[.!?])\s+(?=[A-Z0-9"“])/)[0];
+  return first.length > 220 ? `${first.slice(0, first.lastIndexOf(' ', 217))}…` : first;
+}
+
+/** "a", "a and b", "a, b and 2 more". */
+function listOf(names, max = 2) {
+  if (names.length <= max) return names.join(' and ');
+  return `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
+}
+
+/**
+ * The period as a ring, one spoke per day, today closing it: outside, the lessons saved;
+ * inside, the sessions that used one. Length follows the square root, so one busy day does
+ * not flatten the others; the exact figures are in the tooltip and in the table below it.
+ */
+function learningRing(data) {
+  const days = data.series;
+  const n = days.length;
+  const R = 160;
+  const OUT = 62;
+  const IN = 46;
+  const gap = n > 10 ? 0.3 : 0.5;
+  const step = (Math.PI * 2 - gap) / n;
+  const maxSaved = Math.max(1, ...days.map((d) => d.saved));
+  const maxUsed = Math.max(1, ...days.map((d) => d.used));
+  const wide = Math.max(2.5, Math.min(11, R * step * 0.36));
+  const at = (r, i) => { const a = -Math.PI / 2 + gap / 2 + step * (i + 0.5); return [Math.cos(a) * r, Math.sin(a) * r]; };
+  const spoke = (i, from, to, cls, width) => {
+    const [x1, y1] = at(from, i);
+    const [x2, y2] = at(to, i);
+    return s('line', { x1, y1, x2, y2, class: cls, 'stroke-width': width });
+  };
+  const svg = s('svg', { class: 'ring', viewBox: '-250 -250 500 500', role: 'group', 'aria-label': `Lessons saved and sessions that used one, by day, last ${data.days} days. Arrow keys move between days.` });
+  const spokes = [];
+  days.forEach((d, i) => {
+    const label = `${fmt.day(d.day)}: ${fmt.plural(d.saved, 'lesson')} saved, ${d.used} of ${fmt.plural(d.sessions, 'session')} used one`;
+    const [hx, hy] = at(R, i);
+    const g = s('g', { class: 'spoke', tabindex: '-1', role: 'img', 'aria-label': label, 'data-fk': `ring:${d.day}` },
+      s('line', { x1: hx * 0.62, y1: hy * 0.62, x2: hx * 1.46, y2: hy * 1.46, class: 'spoke-hit', 'stroke-width': Math.max(6, R * step) }),
+      d.saved ? spoke(i, R + 9, R + 9 + Math.max(2, Math.sqrt(d.saved / maxSaved) * OUT), 'spoke-saved', wide) : s('circle', { cx: at(R + 9, i)[0], cy: at(R + 9, i)[1], r: Math.min(2.5, wide / 2), class: 'spoke-none' }),
+      d.used ? spoke(i, R - 9, R - 9 - Math.max(2, Math.sqrt(d.used / maxUsed) * IN), 'spoke-used', wide * 0.64) : null);
+    const show = () => showTip(g, h('strong', {}, fmt.day(d.day)), h('div', {}, `${fmt.plural(d.saved, 'lesson')} saved`), h('div', { class: 'muted' }, d.sessions ? `${d.used} of ${fmt.plural(d.sessions, 'session')} used one` : 'No sessions'));
+    g.addEventListener('pointerenter', show);
+    g.addEventListener('pointerleave', hideTip);
+    g.addEventListener('focus', show);
+    g.addEventListener('blur', hideTip);
+    svg.append(g);
+    spokes.push(g);
+  });
+  const every = Math.max(1, Math.round(n / 6));
+  for (let i = 0; i < n; i += every) {
+    // The last label would touch the first across the gap.
+    if (n > 10 && n - i < every * 0.7) break;
+    const [x, y] = at(R + OUT + 24, i);
+    svg.append(s('text', { x, y: y + 4, class: 'ring-day', 'text-anchor': 'middle', 'aria-hidden': 'true' }, fmt.day(days[i].day)));
+  }
+  svg.append(
+    s('text', { y: 16, class: 'ring-total', 'text-anchor': 'middle' }, fmt.int(data.saved)),
+    s('text', { y: 44, class: 'ring-unit', 'text-anchor': 'middle' }, data.saved === 1 ? 'lesson saved' : 'lessons saved'));
+  const last = Math.max(days.findLastIndex((d) => d.saved || d.used), 0);
+  spokes[last]?.setAttribute('tabindex', '0');
+  svg.addEventListener('keydown', (e) => {
+    const i = spokes.indexOf(document.activeElement);
+    const next = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: n - 1 }[e.key];
+    if (i < 0 || next === undefined || !spokes[next]) return;
+    e.preventDefault();
+    spokes[i].setAttribute('tabindex', '-1');
+    spokes[next].setAttribute('tabindex', '0');
+    spokes[next].focus();
+  });
+  return svg;
+}
+
+/** The sentence that answers "is it working?", from what the period has. */
+function homeHeadline(d) {
+  if (!d.sessions && !d.saved) return ['No sessions in this period yet.', 'Work with Claude Code as usual: what it learns shows up here.'];
+  if (!d.saved && !d.used) return ['Nothing learned in this period.', `Claude worked in ${fmt.plural(d.sessions, 'session')}. A lesson is saved when you correct it, or when it finds a way of working that is worth keeping.`];
+  const grown = d.skills.filter((x) => x.lessons).sort((a, b) => b.lessons - a.lessons).slice(0, 2).map((x) => x.name);
+  const most = grown.length ? `Most new lessons went to ${listOf(grown)}.` : '';
+  if (!d.used) return [`${fmt.plural(d.saved, 'lesson')} saved, and no session has used one yet.`, most];
+  return [`${fmt.int(d.used)} of ${fmt.plural(d.sessions, 'session')} worked with something Ouroboros taught.`, most];
+}
+
+function fact(k, v, note, href) {
+  return h('div', {}, h('dt', {}, href ? h('a', { href }, k) : k), h('dd', {}, v, note ? h('small', {}, ` ${note}`) : null));
+}
+
+const YIELD_NAME = { fork: 'Background copies', inloop: 'During the session', background: 'After the session', requested: 'You asked', approved: 'You approved' };
+
 async function renderOverview() {
-  const [o, v, recentData, rep] = await overviewData();
-  state.overviewSig = JSON.stringify([o, v, recentData, rep].map((x) => (failed(x) ? String(x) : x)));
-  if (failed(o)) throw o;
-  const learnedTotal = (o.learned.memory || 0) + (o.learned.skill || 0);
+  const [d, o, rep] = await overviewData();
+  state.overviewSig = JSON.stringify([d, o, rep].map((x) => (failed(x) ? String(x) : x)));
+  if (failed(d)) throw d;
   const waiting = inboxTotal();
+  const [headline, text] = homeHeadline(d);
 
-  const banner = waiting ? h('div', { class: 'banner' },
-    h('div', { class: 't' }, icon('inbox'), `${fmt.plural(waiting, 'item')} wait for your decision`),
-    h('a', { class: 'btn primary small', href: '#inbox' }, 'Open inbox', icon('arrow'))) : null;
+  const budget = failed(o) ? 0 : (o.cost.budget || 0) + (o.cost.forkBudget || 0);
+  const repeated = failed(rep) ? null : fact('Saved rules you repeated', fmt.int(rep.total),
+    !rep.now.turns && rep.unchecked ? 'not checked yet' : rep.unchecked ? `${fmt.plural(rep.unchecked, 'session')} not checked yet` : `in ${fmt.plural(rep.now.sessions, 'session')}`, '#system/effect');
+  const hero = h('section', { class: 'hero' },
+    learningRing(d),
+    h('div', { class: 'hero-text' },
+      h('h1', { tabindex: '-1' }, headline),
+      h('p', {}, text, waiting ? null : ' Nothing waits for your decision.'),
+      waiting ? h('a', { class: 'btn primary', href: '#inbox' }, `Decide on ${fmt.plural(waiting, 'item')}`, icon('arrow')) : null,
+      h('dl', { class: 'hero-facts' },
+        repeated,
+        fact('Undone by you', fmt.int(d.undone), `of ${fmt.int(d.saved + d.undone)}`, '#learned?undone=1'),
+        failed(o) ? null : fact('Cost this month', fmt.usd((o.cost.month || 0) + (o.cost.forks || 0)), budget ? `of ${fmt.usd(budget).replace(/\.00$/, '')}` : null, '#system/cost')),
+      h('div', { class: 'ring-key' },
+        h('span', {}, h('i', { class: 'key-saved' }), 'Outside: lessons saved that day'),
+        h('span', {}, h('i', { class: 'key-used' }), 'Inside: sessions that used a lesson')),
+      h('details', { class: 'table-view', 'data-dk': 'table:ring' }, h('summary', {}, 'Show as table'),
+        table([{ label: 'Day', render: (x) => fmt.day(x.day) }, { label: 'Lessons saved', num: true, render: (x) => fmt.int(x.saved) }, { label: 'Sessions that used one', num: true, render: (x) => `${fmt.int(x.used)} of ${fmt.int(x.sessions)}` }],
+          d.series.filter((x) => x.saved || x.sessions).reverse()))));
 
-  let verdict;
-  if (failed(v)) verdict = sectionError(v, 'the before/after comparison');
-  else {
-    const delta = v.before.rate !== null && v.after.rate !== null ? v.after.rate - v.before.rate : null;
-    // What to tell the user is decided in the API (usable baseline, 95% interval); this only draws it.
-    const vd = v.verdict;
-    const judged = vd.state === 'lower' || vd.state === 'higher';
-    const tone = vd.state === 'lower' ? 'good' : vd.state === 'higher' ? 'warn' : '';
-    const text = vd.text;
-    verdict = h('div', { class: 'panel verdict' },
-      h('div', { class: 'verdict-main' },
-        failed(rep) ? sectionError(rep, 'the repeated rules') : repeatedFigure(rep),
-        h('div', { class: 'label secondary' }, 'All corrections per 100 turns'),
-        h('div', { class: 'verdict-figures' },
-          v.enabledAt ? h('div', { class: 'figure before' }, h('div', { class: 'v' }, fmt.rate(v.before.rate)), h('div', { class: 'k' }, `before · n = ${fmt.int(v.before.turns)} turns`)) : null,
-          v.enabledAt ? h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(v.after.rate)), h('div', { class: 'k' }, `since ${fmt.date(v.enabledAt)} · n = ${fmt.int(v.after.turns)} turns`))
-            : h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(o.correctionRate)), h('div', { class: 'k' }, `n = ${fmt.int(o.reviewed.turns)} reviewed turns`)),
-          delta !== null ? h('span', { class: `delta${tone ? '' : ' neutral'}`, title: judged ? INTERVAL_NOTE : vd.state === 'short' ? `Not judged below ${vd.min} reviewed turns on each side` : INTERVAL_NOTE },
-            h('span', { class: `dot ${tone}` }), `${delta > 0 ? '+' : ''}${delta.toFixed(1)}`, vd.state === 'short' ? h('span', { class: 'delta-note' }, 'small sample') : vd.state === 'unclear' ? h('span', { class: 'delta-note' }, 'within noise') : null) : null),
-        h('p', { class: 'sentence' }, text),
-        vd.low !== undefined ? h('p', { class: 'small faint' }, INTERVAL_NOTE) : null,
-        controlNote(v.concurrent),
-        h('p', { class: 'small faint' }, `Includes what you say for the first time, such as feedback on a new screen, so it moves with the work and does not judge learning by itself. Counted the same way before and after: one corrections-only reading of each whole session.${v.selfReported?.turns ? ` Not included: what the learning reviews counted themselves (${fmt.rate(v.selfReported.rate)} per 100 on ${fmt.int(v.selfReported.turns)} turns).` : ''}`)),
-      h('div', { class: 'stats' },
-        stat('Learned', fmt.int(learnedTotal), `${o.learned.memory || 0} memories · ${o.learned.skill || 0} skills${o.learned.patchedNative ? ` · ${o.learned.patchedNative} refined` : ''}`),
-        stat('Sessions opening a learning', v.sessions ? fmt.pct((v.hits / v.sessions) * 100) : '—', `${fmt.int(v.hits)} of ${fmt.plural(v.sessions, 'session')}: a learned skill used or memory file read (rules followed from the memory index leave no trace)`),
-        h('div', { class: 'stat' },
-          h('div', { class: 'k' }, 'Reviewer cost this month'),
-          h('div', { class: 'v' }, fmt.usd(o.cost.month)),
-          o.cost.budget ? meter(o.cost.month, o.cost.budget, { label: 'Monthly budget used' }) : null,
-          h('div', { class: 'd' }, `${o.cost.budget ? `of ${fmt.usd(o.cost.budget)} monthly budget` : 'budget not reported yet'}${o.cost.forkBudget ? ` · background copies: ${fmt.usd(o.cost.forks)} of ${fmt.usd(o.cost.forkBudget)}` : ''}`))));
-  }
+  const lessons = h('section', {}, sectionHead('What Claude learned', null, d.saved > d.lessons.length ? h('a', { href: '#learned', class: 'btn quiet small' }, `All ${fmt.int(d.saved)}`, icon('arrow')) : null),
+    d.lessons.length ? h('ul', { class: 'lessons' }, d.lessons.map((l) => h('li', {},
+      h('div', { class: 'lesson-main' }, h('h3', {}, l.title), l.why ? h('p', {}, shortWhy(l.why, l.title)) : null),
+      h('div', { class: 'lesson-side' }, h('span', { class: 'place', title: l.places.join(', ') }, listOf(l.places, 1)),
+        h('span', { title: `${fmt.datetime(l.ts)}, ${LEARNED_HOW[l.actor] || l.actor}` }, fmt.when(l.ts))))))
+      : h('p', { class: 'quiet-empty' }, 'Nothing in this period. Ask Claude to remember something, or correct it: it will show up here.'));
 
-  const marker = !failed(v) && v.enabledAt ? { day: dayOf(v.enabledAt), label: 'learning on' } : null;
-  // The 7-day moving average computed by the API (§9.2), not each day's own ratio.
-  const rate = (d) => d.rate7;
-  const charts = h('div', { class: 'charts' },
-    barChart({ title: 'Corrections per 100 turns', sub: '7-day average, by the day the session started; lower is better', data: o.series, value: rate, format: (x) => x.toFixed(x > 0 && x < 10 ? 1 : 0), marker, wide: true, height: 200,
-      tip: (d) => [fmt.day(d.day), `That day: ${d.corrections} corrections · ${d.reviewedTurns} turns reviewed`, `Last 7 days: ${d.corrections7} corrections · ${d.turns7} turns`], emptyText: 'No reviewed sessions in this period' }),
-    failed(v) ? sectionError(v, 'this chart') : barChart({ title: 'Sessions opening a learning', data: v.series, value: (d) => d.hits, format: (x) => fmt.int(x), marker,
-      tip: (d) => [fmt.day(d.day), `${d.hits} of ${d.sessions} sessions`] }),
-    barChart({ title: 'User turns', data: o.series, value: (d) => d.turns, format: (x) => fmt.compact(x),
-      tip: (d) => [fmt.day(d.day), fmt.plural(d.sessions, 'session')] }));
+  const top = Math.max(1, ...d.skills.map((x) => x.sessions));
+  const skills = h('section', {}, sectionHead('Skills it leans on', null, d.skillsTotal > d.skills.length ? h('a', { href: '#knowledge/skills?sort=uses', class: 'btn quiet small' }, `All ${fmt.int(d.skillsTotal)}`, icon('arrow')) : null),
+    d.skills.length ? h('ul', { class: 'leans' }, d.skills.map((x) => h('li', { title: x.path },
+      h('span', { class: 'lean-name' }, x.name),
+      h('span', { class: 'lean-bar', 'aria-hidden': 'true' }, x.sessions ? h('span', { style: `width:${(x.sessions / top) * 100}%` }) : null),
+      h('span', { class: 'lean-n' }, fmt.plural(x.sessions, 'session')),
+      h('span', { class: 'lean-new' }, x.lessons ? `+${fmt.plural(x.lessons, 'lesson')}` : ''))))
+      : h('p', { class: 'quiet-empty' }, 'No session loaded a skill of yours in this period.'));
 
-  const opLabel = { create: 'Learned', patch: 'Updated', archive: 'Archived', consolidate: 'Consolidated', revert: 'Reverted' };
-  let recent;
-  if (failed(recentData)) recent = sectionError(recentData, 'what was learned recently');
-  else {
-    const feed = recentData.rows;
-    recent = h('div', { class: 'panel' }, feed.length
-      ? h('ul', { class: 'feed' }, feed.map((w) => h('li', {},
-          h('span', { class: 'when', title: fmt.datetime(w.ts) }, fmt.when(w.ts)),
-          h('div', { class: 'what' },
-            h('div', { class: w.reverted_at ? 'undone' : '' }, h('b', {}, `${opLabel[w.op] || w.op} `), w.title || '(untitled)'),
-            h('div', { class: 'path' }, w.path, w.reverted_at ? ' · undone' : '')))))
-      : emptyState('Nothing learned yet', 'When a review saves something, or you approve an item in the inbox, it shows up here.', 'info'));
-  }
+  const idle = h('section', { class: 'section' }, sectionHead(`Not used for ${d.idleDays} days`, d.idle?.rows.some((x) => x.kind === 'memory') ? 'For a memory, nobody opened the file; its line in the index is still read.' : null),
+    !d.idle ? h('p', { class: 'quiet-empty' }, `Ouroboros has watched for less than ${d.idleDays} days: too early to say.`)
+      : !d.idle.total ? h('p', { class: 'quiet-empty' }, 'Every skill and memory you have was used or changed lately.')
+        : [h('ul', { class: 'idles' }, d.idle.rows.map((x) => h('li', { 'data-entry': `idle:${x.path}` },
+            h('div', {}, h('span', { class: 'idle-name' }, x.name), h('span', { class: 'idle-meta', title: x.path }, [x.kind, x.project_name, x.last ? `last used ${fmt.when(x.last)}` : 'never used'].filter(Boolean).join(', '))),
+            x.archive ? actionButton('Archive', 'forget', x.archive, { small: true, variant: 'quiet', iconName: 'archive', confirmText: 'Archive it?', title: 'Stop loading it; restorable with undo' }) : null))),
+          d.idle.total > d.idle.rows.length ? h('p', { class: 'small faint' }, `And ${fmt.int(d.idle.total - d.idle.rows.length)} more.`) : null]);
+
+  const y = d.yield;
+  const yields = h('section', {}, sectionHead('What the reviews yield', y.perLesson !== null ? `$${y.perLesson.toFixed(2)} per lesson saved, everything included.` : null),
+    y.rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'plain' },
+      h('thead', {}, h('tr', {}, ['Where', 'Reviews', 'Lessons', 'Cost'].map((x, i) => h('th', { scope: 'col', class: i ? 'num' : null }, x)))),
+      h('tbody', {}, y.rows.map((r) => h('tr', {}, h('td', {}, YIELD_NAME[r.id]), h('td', { class: 'num' }, r.reviews === null ? '' : fmt.int(r.reviews)), h('td', { class: 'num' }, fmt.int(r.lessons)),
+        h('td', { class: 'num' }, r.usd === null ? '' : r.id === 'inloop' && !r.usd ? 'your plan' : `$${r.usd.toFixed(2)}`))),
+      y.otherUsd > 0.005 ? h('tr', {}, h('td', {}, 'Measuring and upkeep'), h('td'), h('td'), h('td', { class: 'num' }, `$${y.otherUsd.toFixed(2)}`)) : null)))
+      : h('p', { class: 'quiet-empty' }, 'No review finished in this period.'));
 
   return [
-    banner,
-    pageHead('Overview', 'Is learning paying off? It is when you do not have to repeat what is saved.'),
-    verdict,
-    failed(rep) || !rep.rows.length ? null : h('section', { class: 'section' }, sectionHead('Saved rules you had to repeat', rep.total > rep.rows.length ? `${rep.rows.length} of ${fmt.int(rep.total)}` : null), repeatedList(rep.rows)),
-    h('section', { class: 'section' }, sectionHead('Trend'), charts),
-    h('section', { class: 'section' }, sectionHead('Recently learned', null, h('a', { href: '#knowledge', class: 'btn quiet small' }, 'All learnings', icon('arrow'))), recent),
+    hero,
+    h('div', { class: 'home-grid' }, lessons, h('div', { class: 'home-side' }, skills, yields)),
+    failed(rep) || !rep.rows.length ? null : h('section', { class: 'section' }, sectionHead('Saved rules you had to repeat', 'Claude had these and you still had to say them: reword or move them.'), repeatedList(rep.rows)),
+    idle,
+  ];
+}
+
+/** Is learning working? Repeated rules and corrections, with what can and cannot be said about them (System). */
+function effectSection(v, o, rep) {
+  if (failed(v) || failed(o)) return [sectionError(failed(v) ? v : o, 'the before/after comparison')];
+  const vd = v.verdict;
+  const marker = v.enabledAt ? { day: dayOf(v.enabledAt), label: 'learning on' } : null;
+  return [
+    h('div', { class: 'panel effect' },
+      failed(rep) ? sectionError(rep, 'the repeated rules') : repeatedFigure(rep),
+      h('div', {},
+        h('h3', {}, 'All corrections, per 100 turns'),
+        h('div', { class: 'figures' },
+          v.enabledAt ? h('div', { class: 'figure before' }, h('div', { class: 'v' }, fmt.rate(v.before.rate)), h('div', { class: 'k' }, `before, ${fmt.int(v.before.turns)} turns`)) : null,
+          v.enabledAt ? h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(v.after.rate)), h('div', { class: 'k' }, `since ${fmt.date(v.enabledAt)}, ${fmt.int(v.after.turns)} turns`))
+            : h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(o.correctionRate)), h('div', { class: 'k' }, fmt.plural(o.reviewed.turns, 'reviewed turn')))),
+        h('p', { class: 'sentence' }, vd.text),
+        controlNote(v.concurrent),
+        keyed(disclose('How this is counted',
+          h('p', { class: 'small muted' }, `Includes what you say for the first time, such as feedback on a new screen, so it moves with the work and does not judge learning by itself. Counted the same way before and after: one corrections-only reading of each whole session.${v.selfReported?.turns ? ` Not included: what the learning reviews counted themselves (${fmt.rate(v.selfReported.rate)} per 100 on ${fmt.int(v.selfReported.turns)} turns).` : ''}`),
+          vd.low !== undefined ? h('p', { class: 'small muted' }, INTERVAL_NOTE) : null), 'effect:how'))),
+    // The 7-day moving average computed by the API (§9.2), not each day's own ratio.
+    h('div', { class: 'charts spaced' }, barChart({ title: 'Corrections per 100 turns', sub: '7-day average, by the day the session started; lower is better', data: o.series, value: (d) => d.rate7, format: (x) => x.toFixed(x > 0 && x < 10 ? 1 : 0), marker, wide: true, height: 190,
+      tip: (d) => [fmt.day(d.day), `That day: ${d.corrections} corrections, ${d.reviewedTurns} turns reviewed`, `Last 7 days: ${d.corrections7} corrections, ${d.turns7} turns`], emptyText: 'No reviewed sessions in this period' })),
   ];
 }
 
 /** The main figure: how often the user had to say again what a saved rule already says. */
 function repeatedFigure(r) {
-  return h('div', { class: 'repeated' },
-    h('div', { class: 'label' }, 'Saved rules you had to repeat, per 100 turns'),
-    h('div', { class: 'verdict-figures' },
-      r.previous.rate !== null ? h('div', { class: 'figure before' }, h('div', { class: 'v' }, fmt.rate(r.previous.rate)), h('div', { class: 'k' }, `${r.days} days before · ${fmt.int(r.previous.count)} in ${fmt.int(r.previous.turns)} turns`)) : null,
-      h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(r.now.rate)), h('div', { class: 'k' }, `last ${r.days} days · ${fmt.int(r.now.count)} in ${fmt.int(r.now.turns)} turns`))),
+  return h('div', {},
+    h('h3', {}, 'Saved rules you had to repeat, per 100 turns'),
+    h('div', { class: 'figures' },
+      r.previous.rate !== null ? h('div', { class: 'figure before' }, h('div', { class: 'v' }, fmt.rate(r.previous.rate)), h('div', { class: 'k' }, `${r.days} days before, ${fmt.int(r.previous.count)} in ${fmt.int(r.previous.turns)} turns`)) : null,
+      h('div', { class: 'figure' }, h('div', { class: 'v' }, fmt.rate(r.now.rate)), h('div', { class: 'k' }, `last ${r.days} days, ${fmt.int(r.now.count)} in ${fmt.int(r.now.turns)} turns`))),
     h('p', { class: 'sentence' }, r.verdict.text));
 }
 
@@ -971,10 +1083,6 @@ function repeatedList(rows) {
       h('div', {}, h('b', {}, r.rule || '(untitled)'), ` · ${fmt.plural(r.sessions, 'session')}`),
       r.quote ? h('div', { class: 'small muted' }, `“${r.quote}”`) : null,
       h('div', { class: 'path' }, r.file))))));
-}
-
-function stat(k, v, d) {
-  return h('div', { class: 'stat' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), d ? h('div', { class: 'd' }, d) : null);
 }
 
 // ---------- Knowledge ----------
@@ -1018,7 +1126,7 @@ function controlNote(c) {
     h('span', { class: 'faint' }, ` · ${c.verdict.text}`));
 }
 
-function learnedRow(c) {
+function learnedRow(c, { newDay = false, again = false } = {}) {
   const l = c.learning;
   const main = c.files[0];
   const f = main ? fileLabel(main.file) : null;
@@ -1030,18 +1138,21 @@ function learnedRow(c) {
     : x.removed ? [h('div', { class: 'small muted' }, `Removed ${tilde(x.file)}`)]
       : x.hunks.map(hunkDiff)));
   const origin = ORIGIN[c.actor] || c.actor;
-  return h('li', { class: `learned${c.undone || archived || removed ? ' faded' : ''}`, 'data-entry': `b:${c.batch}` },
+  const place = main ? (l?.kind === 'memory' && c.op === 'create' ? 'memory' : f.name === 'SKILL.md' ? f.dir.split('/').at(-2) : f.name) : null;
+  const day = new Date(c.ts);
+  return h('li', { class: `learned${c.undone || archived || removed ? ' faded' : ''}${newDay ? ' new-day' : ''}${again ? ' again' : ''}`, 'data-entry': `b:${c.batch}` },
+    h('div', { class: 'day' }, newDay ? h('time', { datetime: dayOf(c.ts) }, h('b', {}, day.getDate()), day.toLocaleDateString('en-US', { month: 'short', ...(day.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })) : null),
     h('div', { class: 'row-main' },
-      h('div', { class: 'row-title', tabindex: '-1', 'data-row-focus': '' }, c.title),
+      h('h3', { class: `row-title${again ? ' sr-only' : ''}`, tabindex: '-1', 'data-row-focus': '' }, c.title),
+      c.why && !again ? h('div', { class: 'item-reason' }, clampText(c.why.replace(/^[-*]\s+/, ''), 'div')) : null,
       h('div', { class: 'item-meta' },
-        c.undone ? pill('Undone', 'bad', 'bad') : removed ? h('span', { class: 'pill warn', title: 'Its file is no longer there: deleted outside Ouroboros (by you, or by Claude Code tidying its memory), or, in a repository, on another branch. It is out of every count, and active again if the file returns.' }, 'File gone') : archived ? pill('Archived', '') : pill(changeKind(c), c.op === 'patch' && /^Correction/.test(changeKind(c)) ? 'warn' : ''),
-        f ? h('span', { class: 'mono', title: tilde(main.file) }, `${f.dir}${f.name}`) : null,
-        h('span', { title: fmt.datetime(c.ts) }, fmt.when(c.ts)),
-        h('span', {}, c.project_name ? `${origin} · ${c.project_name}` : origin),
+        c.undone ? pill('Undone', 'bad', 'bad') : removed ? h('span', { class: 'pill warn', title: 'Its file is no longer there: deleted outside Ouroboros (by you, or by Claude Code tidying its memory), or, in a repository, on another branch. It is out of every count, and active again if the file returns.' }, 'File gone') : archived ? pill('Archived', '') : h('span', {}, again ? `${changeKind(c)} ` : `${changeKind(c)} `),
+        place ? h('span', { class: 'place', title: tilde(main.file) }, place) : null,
+        h('span', { title: fmt.datetime(c.ts) }, day.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })),
+        h('span', {}, c.project_name ? `${origin}, ${c.project_name}` : origin),
         used ? h('span', {}, used) : null,
         c.misses ? h('span', { class: 'warn', title: 'You had to tell Claude this again although it was saved: it may not say clearly when it applies' }, `Repeated ${fmt.plural(c.misses, 'time')}`) : null,
         lifecycleNote(c)),
-      c.why ? h('div', { class: 'item-reason' }, clampText(c.why, 'div')) : null,
       wrote.length ? keyed(disclose(c.op === 'create' ? 'What it saved' : 'What it changed', h('div', { class: 'diffs' }, wrote)), `wrote:${c.batch}`) : null),
     h('div', { class: 'btn-row row-actions' },
       !c.undone ? actionButton('Undo', 'undo_batch', c.batch, { small: true, variant: 'quiet', iconName: 'undo', confirmText: 'Undo this change?', title: 'Revert only what this wrote; later edits to the file stay' }) : null,
@@ -1051,7 +1162,7 @@ function learnedRow(c) {
       c.canArchive ? actionButton('Archive', 'forget', l.id, { small: true, variant: 'quiet', iconName: 'archive', confirmText: 'Archive it?', title: 'Stop loading it; restorable with undo' }) : null));
 }
 
-const KNOWLEDGE_SEGS = ['learned', 'skills', 'memories', 'instructions', 'graph'];
+const KNOWLEDGE_SEGS = ['skills', 'memories', 'instructions', 'graph'];
 
 /** Columns of each inventory list; `sort` names the server-side sort key. */
 const INVENTORY_COLUMNS = {
@@ -1079,26 +1190,41 @@ const INVENTORY_COLUMNS = {
 let knowledgeSeq = 0;
 
 async function renderKnowledge() {
-  const seg = KNOWLEDGE_SEGS.includes(state.nav.sub) ? state.nav.sub : 'learned';
+  const seg = KNOWLEDGE_SEGS.includes(state.nav.sub) ? state.nav.sub : 'skills';
   const project = param('project');
   const [counts] = await settle([api('knowledge_counts', { project })]);
   const n = failed(counts) ? {} : counts;
 
   const results = h('div', { class: 'results' });
-  const undoneToggle = seg === 'learned' && n.undone ? h('label', { class: 'check small muted' },
-    h('input', { type: 'checkbox', checked: param('undone') === '1', 'data-fk': 'undone', onchange: (e) => { setNav({ set: { undone: e.target.checked ? '1' : '' }, push: false }); fillKnowledge(results, seg); } }),
-    h('span', { class: 'undone-label' }, `Show undone (${fmt.int(n.undone)})`)) : null;
-  const search = searchBox(param('q'), seg === 'learned' ? 'Filter by title, reason or file' : seg === 'graph' ? 'Find an item' : 'Filter by name, text or path',
+  const search = searchBox(param('q'), seg === 'graph' ? 'Find an item' : 'Filter by name, text or path',
     (q) => { setNav({ set: { q }, push: false }); if (seg === 'graph') state.graph?.search(q); else fillKnowledge(results, seg); }, 'search:knowledge');
 
   const toolbar = h('div', { class: 'toolbar' },
-    segmented([['learned', 'Learned', n.learned], ['skills', 'Skills', n.skills], ['memories', 'Memories', n.memories], ['instructions', 'Instruction files', n.instructions], ['graph', 'Graph']],
+    segmented([['skills', 'Skills', n.skills], ['memories', 'Memories', n.memories], ['instructions', 'Instruction files', n.instructions], ['graph', 'Graph']],
       seg, (next) => go({ sub: next, keep: false, set: { project } }), 'Knowledge lists'),
-    h('div', { class: 'filters' }, projectFilter(), search, undoneToggle));
+    h('div', { class: 'filters' }, projectFilter(), search));
   await fillKnowledge(results, seg);
   return [
-    pageHead('Knowledge', 'What Claude knows on this machine: what Ouroboros learned, and every skill, memory and instruction file it reads.'),
+    pageHead('Knowledge', 'Every skill, memory and instruction file Claude reads on this machine, and how they connect.'),
     toolbar,
+    results,
+  ];
+}
+
+/** Everything learned, by day, newest first. */
+async function renderLearned() {
+  const project = param('project');
+  const [counts] = await settle([api('knowledge_counts', { project })]);
+  const n = failed(counts) ? {} : counts;
+  const results = h('div', { class: 'results' });
+  const undoneToggle = n.undone || param('undone') ? h('label', { class: 'check small muted' },
+    h('input', { type: 'checkbox', checked: param('undone') === '1', 'data-fk': 'undone', onchange: (e) => { setNav({ set: { undone: e.target.checked ? '1' : '' }, push: false }); fillKnowledge(results, 'learned'); } }),
+    h('span', { class: 'undone-label' }, `Show undone (${fmt.int(n.undone)})`)) : null;
+  const search = searchBox(param('q'), 'Filter by title, reason or file', (q) => { setNav({ set: { q }, push: false }); fillKnowledge(results, 'learned'); }, 'search:learned');
+  await fillKnowledge(results, 'learned');
+  return [
+    pageHead('Learned', 'What Ouroboros wrote down, by day. Undo reverts only what that entry wrote; later edits to the file stay.'),
+    h('div', { class: 'toolbar' }, h('div', { class: 'filters' }, projectFilter(), search, undoneToggle)),
     results,
   ];
 }
@@ -1131,10 +1257,18 @@ async function learnedList(q, project) {
   if (!first.total) {
     return h('div', { class: 'panel' }, h('div', { class: 'empty' }, h('p', {}, q || project ? 'No learning matches the filter.' : 'Nothing learned yet. Ask Claude to remember something, or approve items in the inbox.')));
   }
-  const list = h('ul', { class: 'rows learned-list' });
-  const foot = paged({ key, first, list, row: learnedRow, noun: ['learning', 'learnings'], load: (offset, limit) => api('changes', { q, project, undone, offset, limit }) });
-  return h('div', { class: 'panel' }, list, foot,
-    h('div', { class: 'table-note' }, 'One row per thing learned. Undo reverts only what that row wrote; Archive stops loading something Ouroboros created; Keep stops maintenance from archiving it when unused. All reversible.'));
+  const list = h('ul', { class: 'learned-list' });
+  // Rows come newest first: a day heads its first entry, and a lesson written to several
+  // files says its title and reason once.
+  let prev = null;
+  const row = (c) => {
+    const newDay = !prev || dayOf(prev.ts) !== dayOf(c.ts);
+    const again = !newDay && prev.title === c.title && prev.why === c.why && prev.undone === c.undone;
+    prev = c;
+    return learnedRow(c, { newDay, again });
+  };
+  const foot = paged({ key, first, list, row, noun: ['learning', 'learnings'], load: (offset, limit) => api('changes', { q, project, undone, offset, limit }) });
+  return h('div', {}, list, foot);
 }
 
 async function inventoryList(kind, q, project) {
@@ -1811,7 +1945,7 @@ const ACTIVITY_LISTS = {
   sessions: {
     noun: ['session', 'sessions'], search: 'Filter by folder', empty: 'No sessions recorded yet. Start a Claude Code session with the plugin enabled.',
     columns: [
-      { label: 'Started', sort: 'date', render: (r) => fmt.datetime(r.started_at) },
+      { label: 'Started', sort: 'date', render: (r) => h('span', { class: 'nowrap' }, fmt.datetime(r.started_at)) },
       { label: 'Project', render: (r) => h('span', { title: r.cwd ? tilde(r.cwd) : null }, projectName(r)) },
       { label: 'Turns', num: true, render: (r) => fmt.int(r.turns) },
       { label: 'Tool calls', num: true, render: (r) => h('span', {}, fmt.int(r.tool_calls), r.tool_fails ? h('span', { class: 'faint' }, ` · ${r.tool_fails} failed`) : null) },
@@ -1954,9 +2088,10 @@ function yieldPanel(i, title, note, billed = false) {
 }
 
 async function renderSystem() {
-  const [hl, q, c, failedFirst, errorsFirst] = await settle([
+  const [hl, q, c, failedFirst, errorsFirst, v, o, rep] = await settle([
     api('health'), api('quality', { days: state.days }), api('cost', { days: state.days }),
     api('problems', { type: 'failed', limit: 10 }), api('problems', { type: 'errors', limit: 10 }),
+    api('value', { days: state.days }), api('overview', { days: state.days }), api('repeated', { days: state.days }),
   ]);
   const opts = failed(hl) ? null : hl.options;
   const LISTING_REF = 2000; // ~1% of a 200K-token context
@@ -2061,21 +2196,22 @@ async function renderSystem() {
     problemList('Errors', errorsFirst, 'errors', (e) => h('li', {}, h('div', { class: 'mono' }, String(e.message || '').split('\n')[0]), h('div', { class: 'small faint' }, `${fmt.datetime(e.ts)} · ${e.source}`))));
 
   return [
-    pageHead('System', 'Is everything running, how good is what it learns, and what does it cost?'),
+    pageHead('System', 'Is everything running, does learning change anything, and what does it cost?'),
     status,
     // Claude Code's auto memory is off where the last session started: say what that means.
     !failed(hl) && hl.autoMemory && !hl.autoMemory.on
       ? h('div', { class: 'panel spaced', role: 'status' }, h('div', { class: 'signal warn' }, icon('alert'), h('div', {}, h('b', {}, 'Warning: '), hl.autoMemory.text)))
       : null,
+    h('section', { class: 'section', id: 'effect' }, sectionHead('Effect', 'Learning works when you do not have to repeat what is saved.'), ...effectSection(v, o, rep)),
     h('section', { class: 'section' }, sectionHead('Learning quality', `What the knowledge check did with proposals in the last ${failed(q) ? state.days : q.days} days, and how you judged what reached you.`), quality),
-    h('section', { class: 'section' }, sectionHead('Cost', 'End-of-session and maintenance reviews are isolated Haiku calls billed per use; in-session reviews use your plan.'), ...costSection),
+    h('section', { class: 'section', id: 'cost' }, sectionHead('Cost', 'Each review by Ouroboros is a model call with a budget; in-session reviews use your plan.'), ...costSection),
     h('section', { class: 'section' }, sectionHead('Context budgets', 'What Ouroboros keeps in every session’s context, against its limits.'), budgets),
     h('section', { class: 'section' }, sectionHead('Problems'), problems),
   ];
 }
 
 // ---------- shell ----------
-const renderers = { inbox: renderInbox, overview: renderOverview, knowledge: renderKnowledge, activity: renderActivity, system: renderSystem };
+const renderers = { inbox: renderInbox, overview: renderOverview, learned: renderLearned, knowledge: renderKnowledge, activity: renderActivity, system: renderSystem };
 const USES_RANGE = new Set(['overview', 'system']);
 
 function inboxTotal() {
@@ -2169,6 +2305,11 @@ async function render({ keepScroll = false, focus = null } = {}) {
 function route() {
   const next = parseHash();
   const prev = state.nav;
+  // Until v0.29 the lessons were a list of Knowledge.
+  if (next.tab === 'knowledge' && next.sub === 'learned') {
+    Object.assign(next, { tab: 'learned', sub: '' });
+    history.replaceState(null, '', hashOf('learned', '', next.params));
+  }
   if (!renderers[next.tab]) {
     // No page asked for: start where there is something to do.
     const tab = inboxTotal() ? 'inbox' : 'overview';
@@ -2189,7 +2330,11 @@ function route() {
   const changedTab = prev.tab !== state.tab;
   render().then((focused) => {
     if (state.nav.tab === 'inbox' && state.nav.sub) jumpTo(state.nav.sub);
-    else if (!focused || changedTab) view.focus({ preventScroll: true });
+    else {
+      if (!focused || changedTab) view.focus({ preventScroll: true });
+      if (changedTab) window.scrollTo(0, 0);
+      if (state.tab === 'system' && state.nav.sub) document.getElementById(state.nav.sub)?.scrollIntoView();
+    }
   });
 }
 

@@ -18,7 +18,7 @@ const publicDir = path.join(here, 'public');
 const DEFAULT_PORT = 4747;
 const IDLE_SHUTDOWN_MS = 4 * 60 * 60 * 1000;
 const CSP = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
 function parseArgs(argv) {
   const args = {};

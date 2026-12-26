@@ -2,6 +2,17 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.30.0 — 2026-12-26
+
+A new dashboard: it opens on what Claude learned and whether it is used, in a new look, light and dark (DESIGN.md §9.1, §9.2).
+
+- **Home** replaces the Overview: a ring with a spoke per day (lessons saved outside, sessions that used one inside), how many sessions worked with something Ouroboros taught, the newest lessons with their reason, and the skills sessions lean on with what each gained.
+- New: **not used for 30 days**, the skills and memories nothing opened, with Archive for those Ouroboros created; and **what the reviews yield**, by kind of review: how many ran, the lessons they saved, what they cost, and the cost per lesson.
+- A session counts as using a lesson when it loads any skill or memory Ouroboros wrote to, your own skills included, after it wrote there. Before, only what it had created counted.
+- **Learned** is a page of its own, by day; a lesson written to several files says its title and reason once. Old links keep working.
+- The before/after figures, their interval, the control group and the trend moved to System › Effect, unchanged.
+- The page uses Geist, shipped with the plugin; nothing is loaded from the network.
+
 ## 0.29.0 — 2026-12-26
 
 Learning as often and as actively as Hermes Agent, after comparing the two on the same machine (DESIGN.md §6.6, §6.7).

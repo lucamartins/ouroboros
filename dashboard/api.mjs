@@ -17,7 +17,7 @@ import { claudeDir, dataDir, home, memoryDirFor, normalize, ouroborosDir, projec
 import { inboxCounts, sessionContext } from '../scripts/hook.mjs';
 import { inboxEntries } from '../scripts/inbox.mjs';
 import { buildGraph, focusGraph } from '../scripts/graph.mjs';
-import { knowledgeFiles, knowledgeKind } from '../scripts/knowledge.mjs';
+import { knowledgeFiles, knowledgeKind, skillDirOf } from '../scripts/knowledge.mjs';
 import { lineDiff } from '../scripts/textdiff.mjs';
 
 const DAY = 86_400_000;
@@ -26,6 +26,10 @@ const MEMORY_INDEX_BYTE_LIMIT = 25_000;
 
 /** Unused learnings below this confidence are archived after `archiveAfterDaysUnused` (maintenance.mjs). */
 const KEEP_CONFIDENCE = 0.7;
+/** Home: a skill or memory nothing used for this long is listed as not used; rows per list. */
+const IDLE_DAYS = 30;
+const HOME_ROWS = 8;
+const HOME_SKILLS = 12;
 const MAX_HUNKS = 6;
 const MAX_HUNK_LINES = 12;
 
@@ -427,33 +431,44 @@ export function createApi(db) {
    * project (so another project's own `deploy` is not the learned `deploy`). A memory read is
    * the item when the path is its path. Returns `[{ id, t }]`, `t` being the session's start.
    */
-  function hitSessions(since) {
+  function hitSessions(since, { improved = false } = {}) {
     const idx = projects();
-    const learned = db.prepare("SELECT kind, scope, project, name, path FROM learnings WHERE status = 'active' AND origin_session IS NOT 'native' AND kind IN ('skill', 'memory')").all();
+    // `improved`: also the skills and memories Ouroboros did not create but wrote to, and
+    // only what was used after it wrote (a session cannot use a lesson not saved yet).
+    const learned = db.prepare(`
+      SELECT l.kind, l.scope, l.project, l.name, l.path, COALESCE((SELECT MIN(w.ts) FROM writes w WHERE w.learning_id = l.id AND w.reverted_at IS NULL AND w.op IN ('create', 'patch')), l.created_at, 0) written
+      FROM learnings l WHERE l.status = 'active' AND l.kind IN ('skill', 'memory') ${improved ? '' : "AND l.origin_session IS NOT 'native'"}`).all()
+      .map((l) => {
+        // A lesson in a skill's support file is used when the skill is.
+        const dir = improved && l.kind === 'skill' ? skillDirOf(l.path) : null;
+        return dir ? { ...l, name: path.basename(dir), path: path.join(dir, 'SKILL.md') } : l;
+      });
     if (!learned.length) return [];
     const lower = (x) => normalize(x).toLowerCase();
     const skills = new Map();
-    const memories = new Set();
+    const memories = new Map();
     for (const l of learned) {
-      if (l.kind === 'memory') { memories.add(lower(l.path)); continue; }
+      if (l.kind === 'memory') { memories.set(lower(l.path), l.written); continue; }
       const personal = l.scope === 'global' || lower(l.path).startsWith(`${lower(claudeDir())}/skills/`);
       const root = /^(.*)\/\.claude\/skills\/[^/]+\/skill\.md$/.exec(lower(l.path))?.[1] || null;
       const where = personal ? { any: true } : { pid: idx.fileProject(l.path) || (l.project ? idx.idOf(l.project) : null), root };
       const key = String(l.name).toLowerCase();
       if (!skills.has(key)) skills.set(key, []);
-      skills.get(key).push(where);
+      skills.get(key).push({ ...where, written: l.written });
     }
     const inScope = (w, ses) => w.any
       || (w.pid ? idx.idOf(ses.project) === w.pid : !!w.root && (lower(ses.cwd) === w.root || lower(ses.cwd).startsWith(`${w.root}/`)));
     const hit = new Map();
     const rows = db.prepare(`
-      SELECT DISTINCT e.session_id id, e.kind, e.target, s.project, s.cwd, s.started_at t FROM events e JOIN sessions s ON s.id = e.session_id
-      WHERE e.kind IN ('skill_used', 'memory_read') AND e.target IS NOT NULL AND s.started_at >= ? AND s.control IS NOT 1`).all(since);
+      SELECT e.session_id id, e.kind, e.target, s.project, s.cwd, s.started_at t, MAX(e.ts) at FROM events e JOIN sessions s ON s.id = e.session_id
+      WHERE e.kind IN ('skill_used', 'memory_read') AND e.target IS NOT NULL AND s.started_at >= ? AND s.control IS NOT 1
+      GROUP BY e.session_id, e.kind, e.target`).all(since);
+    const inTime = (written, at) => written !== undefined && (!improved || at > written);
     for (const r of rows) {
       if (hit.has(r.id)) continue;
       const used = r.kind === 'memory_read'
-        ? memories.has(lower(r.target))
-        : (skills.get(String(r.target).toLowerCase()) || []).some((w) => inScope(w, r));
+        ? inTime(memories.get(lower(r.target)), r.at)
+        : (skills.get(String(r.target).toLowerCase()) || []).some((w) => inTime(w.written, r.at) && inScope(w, r));
       if (used) hit.set(r.id, r.t);
     }
     return [...hit].map(([id, t]) => ({ id, t }));
@@ -462,6 +477,33 @@ export function createApi(db) {
   // ---------- learned (ledger batches) ----------
 
   /** Every batch, light (no file contents), with its project and the text the filter searches. */
+  /** Where a lesson was written, as the user calls it: the skill, "memory", the file. */
+  function homeOf(file) {
+    const kind = knowledgeKind(file);
+    if (kind === 'memory') return 'memory';
+    const dir = kind === 'skill' ? skillDirOf(file) : null;
+    return dir ? path.basename(dir) : kind === 'skill' ? fileDisplayName(file).split('/')[0] : path.basename(file);
+  }
+
+  /**
+   * What was learned since `since`, newest first: one entry per lesson. A lesson written to
+   * three files is three ledger batches and one lesson: same session, same title.
+   */
+  function lessonsSince(since) {
+    const byKey = new Map();
+    for (const b of learnedIndex()) {
+      if (b.ts < since || b.reverted_at || b.op === 'consolidate') continue;
+      const key = `${b.session_id || b.batch}|${b.title || b.batch}`;
+      const places = [...new Set(b.files.filter((f) => path.basename(f) !== 'MEMORY.md').map(homeOf))];
+      const known = byKey.get(key);
+      if (known) {
+        known.places = [...new Set([...known.places, ...places])];
+        known.ts = Math.min(known.ts, b.ts);
+      } else byKey.set(key, { batch: b.batch, ts: b.ts, op: b.op, actor: b.actor, session_id: b.session_id, title: b.title || b.text[1] || '(untitled)', why: b.why, places, project_name: b.project ? projects().nameOf(b.project) : null });
+    }
+    return [...byKey.values()].sort((a, b) => b.ts - a.ts);
+  }
+
   function learnedIndex() {
     const idx = projects();
     const sessions = new Map(db.prepare('SELECT id, project, cwd, started_at FROM sessions').all().map((s) => [s.id, s]));
@@ -477,6 +519,30 @@ export function createApi(db) {
       const project = files.map(idx.fileProject).find(Boolean) || (s ? idx.idOf(s.project) : null);
       return { ...b, files, session: s, project, text: [b.title, titles.get(b.learning_id), b.why, ...files.map(tilde)] };
     });
+  }
+
+  /**
+   * What each kind of review cost and taught. The ledger says "background" for the copy of
+   * a running session and for the review after it, so a lesson goes to the latest of those
+   * reviews that had started when it was written.
+   */
+  function reviewYield(since, lessons) {
+    const ran = db.prepare("SELECT session_id, mode, ts FROM reviews WHERE mode IN ('fork', 'background') AND status = 'ok' ORDER BY ts").all();
+    const pathOf = (l) => {
+      if (l.actor === 'inloop') return 'inloop';
+      if (l.actor === 'requested') return 'requested';
+      if (l.actor === 'manual') return 'approved';
+      return ran.filter((r) => r.session_id === l.session_id && r.ts <= l.ts + 1000).pop()?.mode || 'background';
+    };
+    const count = {};
+    for (const l of lessons) count[pathOf(l)] = (count[pathOf(l)] || 0) + 1;
+    const spent = new Map(db.prepare(`SELECT mode, SUM(status = 'ok') n, SUM(status = 'ok' AND learned + patched > 0) saved, COALESCE(SUM(cost_usd), 0) usd
+      FROM reviews WHERE ts >= ? AND trigger IS NOT 'triage-summary' GROUP BY mode`).all(since).map((r) => [r.mode, r]));
+    const rows = [['fork', true], ['inloop', true], ['background', true], ['requested', false], ['approved', false]].map(([id, isReview]) => ({
+      id, reviews: isReview ? spent.get(id)?.n || 0 : null, lessons: count[id] || 0, usd: isReview ? spent.get(id)?.usd || 0 : null,
+    })).filter((r) => r.reviews || r.lessons);
+    const usd = [...spent.values()].reduce((n, r) => n + r.usd, 0);
+    return { rows, reviews: rows.reduce((n, r) => n + (r.reviews || 0), 0), usd, otherUsd: usd - rows.reduce((n, r) => n + (r.usd || 0), 0), perLesson: lessons.length ? usd / lessons.length : null };
   }
 
   function learnedRow(b) {
@@ -933,7 +999,52 @@ export function createApi(db) {
       };
     },
 
-    /** The last writes, light, for the Overview feed. */
+    /**
+     * The Home page in one request: lessons saved and sessions that used one, by day; the
+     * newest lessons; the skills sessions lean on; what nothing uses; what the reviews yield.
+     */
+    home(params) {
+      const { days, since } = rangeStart(params, 30);
+      const lessons = lessonsSince(since);
+      const used = hitSessions(since, { improved: true });
+      const series = emptySeries(since, () => ({ saved: 0, used: 0, sessions: 0 }));
+      const bump = (ts, field) => { const d = series.get(dayKey(ts)); if (d) d[field]++; };
+      for (const l of lessons) bump(l.ts, 'saved');
+      for (const u of used) bump(u.t, 'used');
+      const started = db.prepare('SELECT started_at t FROM sessions WHERE started_at >= ? AND control IS NOT 1').all(since);
+      for (const s of started) bump(s.t, 'sessions');
+
+      const inv = inventoryData();
+      const gained = new Map();
+      for (const l of lessons) for (const p of l.places) gained.set(p.toLowerCase(), (gained.get(p.toLowerCase()) || 0) + 1);
+      const loads = new Map(db.prepare(`SELECT lower(e.target) name, COUNT(DISTINCT e.session_id) n FROM events e JOIN sessions s ON s.id = e.session_id
+        WHERE e.kind = 'skill_used' AND e.target IS NOT NULL AND s.started_at >= ? AND s.control IS NOT 1 GROUP BY 1`).all(since).map((r) => [r.name, r.n]));
+      const mine = [...new Map(inv.skills.filter((s) => s.group !== 'plugin').map((s) => [s.name.toLowerCase(), s])).values()];
+      const skills = mine.map((s) => ({ name: s.name, path: s.path, sessions: loads.get(s.name.toLowerCase()) || 0, lessons: gained.get(s.name.toLowerCase()) || 0 }))
+        .filter((s) => s.sessions || s.lessons).sort((a, b) => b.sessions - a.sessions || b.lessons - a.lessons || a.name.localeCompare(b.name));
+
+      // Not used: a skill no session loaded, or a memory no session opened, for IDLE_DAYS. A
+      // feedback or user memory works from its line in the index and leaves no trace, a file
+      // changed lately has not had its chance yet, and before the hooks ran nothing was seen.
+      const cutoff = Date.now() - IDLE_DAYS * DAY;
+      const watching = db.prepare('SELECT MIN(started_at) t FROM sessions').get().t || Date.now();
+      const own = new Map(db.prepare("SELECT id, path FROM learnings WHERE status = 'active' AND origin_session IS NOT 'native'").all().map((l) => [normalize(l.path), l.id]));
+      const idleRow = (r, kind, last) => ({ kind, name: r.name, path: r.path, project_name: r.project_name, last, archive: own.get(normalize(r.file)) || null });
+      const idle = watching > cutoff ? null : [
+        ...inv.skills.filter((s) => s.group !== 'plugin' && !s.userOnly && Math.max(s.lastUsed || 0, s.mtime || 0) < cutoff).map((s) => idleRow(s, 'skill', s.lastUsed)),
+        ...inv.memories.filter((m) => !actsThroughIndex({ kind: 'memory', memory_type: m.type }) && Math.max(m.lastRead || 0, m.mtime || 0) < cutoff).map((m) => idleRow(m, 'memory', m.lastRead)),
+      ].sort((a, b) => (a.last || 0) - (b.last || 0) || a.name.localeCompare(b.name));
+
+      return {
+        days, saved: lessons.length, used: used.length, sessions: started.length,
+        undone: db.prepare('SELECT COUNT(DISTINCT batch) n FROM writes WHERE ts >= ? AND reverted_at IS NOT NULL').get(since).n,
+        series: [...series.values()], lessons: lessons.slice(0, HOME_ROWS), skills: skills.slice(0, HOME_SKILLS), skillsTotal: skills.length,
+        idleDays: IDLE_DAYS, idle: idle && { total: idle.length, rows: idle.slice(0, HOME_ROWS) },
+        yield: reviewYield(since, lessons),
+      };
+    },
+
+    /** The last writes, light: what a feed needs. */
     recent(params) {
       const limit = Math.min(Math.max(Number(params.get('limit')) || 8, 1), 50);
       const rows = db.prepare(`

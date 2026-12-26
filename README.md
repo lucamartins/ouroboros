@@ -4,7 +4,7 @@ Self-learning for Claude Code. Ouroboros reviews your sessions, turns what is wo
 
 **Website:** https://lucamartins.github.io/ouroboros/
 
-![Ouroboros dashboard: corrections per 100 turns before and after learning turned on](docs/screenshots/overview.png)
+![Ouroboros dashboard: lessons saved and sessions that used one, by day, with the newest lessons and the skills sessions lean on](docs/screenshots/overview.png)
 
 *The screenshots on this page show demo data, not measured results.*
 
@@ -50,7 +50,7 @@ Then run `/reload-plugins` or start a new session. Your learnings, settings and 
 | `/ouroboros:inbox [this project \| key]` | Goes through what waits for your decision in the conversation, one entry at a time: Claude shows the diff, checks it and recommends; you approve, reject, skip, or discuss and edit it before it is saved. It opens only when you type it: Claude never starts it on its own, since it can approve |
 | `/ouroboros:undo [id]` | Reverts the last (or a given) learning write |
 | `/ouroboros:forget <match>` | Archives a learning so it stops loading |
-| `/ouroboros:dashboard` | Opens the local dashboard (`http://127.0.0.1:4747`): an inbox of what waits for you, what was learned (each item with what it changed, why and from which session; undo, archive, keep), a graph of how skills, memories and instruction files connect, value, activity, cost and health |
+| `/ouroboros:dashboard` | Opens the local dashboard (`http://127.0.0.1:4747`): what was learned and how much it is used, what nothing uses, what the reviews yield and cost; an inbox of what waits for you; every lesson with what it changed, why and from which session (undo, archive, keep); a graph of how skills, memories and instruction files connect; effect, activity and health |
 | `/ouroboros:backfill [measure \| learn \| repeats] [days] [limit]` | Reviews past sessions: `measure` builds the correction baseline right away, `learn` sends what they would have taught to the inbox, `repeats` finds the saved rules you had to repeat (asks before spending) |
 
 ![Ouroboros knowledge graph: skills, memories and instruction files grouped by project, with links, mentions and shared use](docs/screenshots/graph.png)
@@ -109,11 +109,11 @@ Project memories only help if Claude Code loads them, and it does so only while 
 { "controlProjects": ["**/billing-api"] }
 ```
 
-In a control project Ouroboros only measures: it injects nothing, reviews nothing in session, and at session end counts your corrections with the same call it uses everywhere, without saving anything. The dashboard's Overview then shows corrections per 100 turns for the learning projects and for the control projects side by side, and says so while there are too few turns to compare (200 on each side).
+In a control project Ouroboros only measures: it injects nothing, reviews nothing in session, and at session end counts your corrections with the same call it uses everywhere, without saving anything. The dashboard (System › Effect) then shows corrections per 100 turns for the learning projects and for the control projects side by side, and says so while there are too few turns to compare (200 on each side).
 
-The Overview leads with another figure: **saved rules you had to repeat**, per 100 turns, this period against the one before, with the list of those rules and your words. That is what learning should bring down. The correction rate also counts what you say for the first time, such as feedback on a new screen, so it moves with the kind of work.
+Next to it stands another figure: **saved rules you had to repeat**, per 100 turns, this period against the one before, with the list of those rules and your words. That is what learning should bring down. The correction rate also counts what you say for the first time, such as feedback on a new screen, so it moves with the kind of work.
 
-The same goes for "before and after": the Overview says "fewer" or "more" only when the 95% interval of the difference lies wholly on one side of zero, and otherwise that no difference can be told yet. It needs a baseline of 200 reviewed turns from before learning turned on (`/ouroboros:backfill measure` builds one from past sessions). The interval is approximate, because corrections cluster by session. Compaction summaries, forked sessions' inherited turns and control sessions are not counted. Two things to keep in mind: projects differ, so swap the control after a few weeks; and what was saved for every project (learned skills, your global CLAUDE.md) still loads in a control project, so the difference you see is that of project-level learning.
+The same goes for "before and after": the dashboard says "fewer" or "more" only when the 95% interval of the difference lies wholly on one side of zero, and otherwise that no difference can be told yet. It needs a baseline of 200 reviewed turns from before learning turned on (`/ouroboros:backfill measure` builds one from past sessions). The interval is approximate, because corrections cluster by session. Compaction summaries, forked sessions' inherited turns and control sessions are not counted. Two things to keep in mind: projects differ, so swap the control after a few weeks; and what was saved for every project (learned skills, your global CLAUDE.md) still loads in a control project, so the difference you see is that of project-level learning.
 
 ## Options
 
