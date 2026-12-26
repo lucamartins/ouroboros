@@ -10,7 +10,7 @@ import path from 'node:path';
 import { classifyPath, claudeDir, gitRoot, home, memoryDirFor, stableDir } from './paths.mjs';
 
 export { gitRoot };
-import { parseFrontmatter } from './inventory.mjs';
+import { listSkills, parseFrontmatter } from './inventory.mjs';
 
 const MAX_CHILD_REPOS = 40;
 const CHUNK_TARGET = 900;
@@ -86,10 +86,42 @@ export function knowledgeKind(file, cwd) {
   const cls = classifyPath(file, cwd);
   if (cls) return cls;
   // Reference files a skill points to (skills/<name>/reference/x.md) belong to the skill.
-  if (/[\\/]skills[\\/][^\\/]+[\\/].+\.md$/i.test(file)) return 'skill';
+  if (/[\\/]skills[\\/][^\\/]+[\\/].+\.md$/i.test(file) || (/\.md$/i.test(file) && skillDirOf(file))) return 'skill';
   if (/[\\/]\.claude[\\/]rules[\\/][^\\/]+\.md$/i.test(file)) return 'rules';
   // The user's own rules live in the config folder, wherever it is.
   return path.resolve(path.dirname(file)).toLowerCase() === path.join(claudeDir(), 'rules').toLowerCase() && /\.md$/i.test(file) ? 'rules' : 'source';
+}
+
+/** The folder of the skill a file belongs to (the nearest one above it, at most three up, with a SKILL.md), or null. */
+export function skillDirOf(file) {
+  let dir = path.dirname(path.resolve(file));
+  for (let i = 0; i < 3; i++, dir = path.dirname(dir)) if (isFile(path.join(dir, 'SKILL.md'))) return dir;
+  return null;
+}
+
+const realPath = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+
+/** Whether two paths name the same file (one of them may go through a link or junction). */
+export function sameFile(a, b) {
+  return !!a && !!b && realPath(a).toLowerCase() === realPath(b).toLowerCase();
+}
+
+/**
+ * The path Claude Code loads a skill's file from. The same file has two names when the
+ * skill lives in its own repository and is linked into a skills folder; records, pending
+ * changes and use counts go by one of them, the listed one.
+ */
+export function listedSkillPath(file, cwd) {
+  const dir = skillDirOf(file);
+  if (!dir) return file;
+  const listed = listSkills(cwd ? [stableDir(cwd)] : []).find((s) => sameFile(path.dirname(s.file), dir));
+  return listed ? path.join(path.dirname(listed.file), path.relative(dir, path.resolve(file))) : file;
+}
+
+/** Whether a file belongs to an installed plugin: an update of the plugin replaces it, so a change there is lost. */
+export function inInstalledPlugin(file) {
+  const root = path.join(claudeDir(), 'plugins').toLowerCase() + path.sep;
+  return path.resolve(file).toLowerCase().startsWith(root);
 }
 
 /** SKILL.md plus the markdown reference files next to it (one folder deep). */

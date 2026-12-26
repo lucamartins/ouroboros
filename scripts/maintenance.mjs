@@ -129,6 +129,14 @@ export async function maintain(db, { force = false, now = Date.now() } = {}) {
       logError(db, 'maintenance:triage', err);
     }
   }
+  // Past conversations are read before Claude Code removes their transcripts.
+  try {
+    const { openSearch, updateIndex } = await import('./search.mjs');
+    const index = openSearch();
+    try { updateIndex(index); } finally { index.close(); }
+  } catch (err) {
+    logError(db, 'maintenance:search', err);
+  }
   const cons = await consolidate(db, settings, opts);
   const pruned = pruneEvents(db, now);
   const archived = [...decayed, ...cons.archived];

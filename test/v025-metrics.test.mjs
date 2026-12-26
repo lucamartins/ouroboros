@@ -65,7 +65,7 @@ test('item 2: control sessions carry no fixed overhead', () => {
   session('c2', '/w/ctl', now - 3600e3, 1);
   const c = get('cost', { days: 30 });
   assert.equal(c.overhead.sessions, 2, 'was 4 with the control sessions counted');
-  assert.equal(c.overhead.tokens, Math.round(c.overhead.tokensPerSession * 2));
+  assert.ok(Math.abs(c.overhead.tokens - c.overhead.tokensPerSession * 2) <= 1, 'both are rounded');
 });
 
 test('M21: automatic saves are not the user\'s approvals', () => {

@@ -2,6 +2,21 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.29.0 — 2026-12-26
+
+Learning as often and as actively as Hermes Agent, after comparing the two on the same machine (DESIGN.md §6.6, §6.7).
+
+- `fork_review` runs at Hermes's pace: at the end of a turn, after 15 steps (`fork_review_every_steps`, which replaces `fork_review_every_tools`) or `review_every_turns` typed turns, counted again from zero when Claude saved something itself. It has a monthly budget of its own (`fork_review_budget_usd`, 200), so it cannot stop the end-of-session reviews.
+- The copy has a new prompt that tells it to act on every signal, to fix first the skill that was in use, and what a good skill looks like. On six real sessions, judged without knowing which was which, it made 21 good proposals and 7 weak ones, against 10 and 0 from the old one, none wrong; the prompt was then tightened against what made the 7 weak.
+- Skills can grow **support files**: `references/`, `templates/`, `scripts/`, `examples/` and `assets/` of a skill, with a pointer added to its SKILL.md. Below `full` autonomy they wait for you, except new notes in a skill Ouroboros created.
+- What a background copy learned is shown **in the session**, at the end of the next turn or with your next message, and Claude is told to read again a skill that changed after it was loaded.
+- `/ouroboros:search`: full text search over your past conversations, with no model call. Claude is told to use it before asking you to repeat something.
+- Fixed: a correction to a skill kept in a repository of its own (linked into `~/.claude/skills`) was refused when it named the file by its real path, and nothing said so. It is now written under the path Claude Code loads, and a review keeps the reason of every proposal it could not save.
+- A session open since before a Claude Code update is reviewed too: only its first copy pays for a cold cache.
+- Fixed: a learning for a `section` the file does not have yet was added at its end without the heading.
+- Files of installed plugins are no longer patched: the plugin's next update would undo it.
+- The Overview compares two periods only when about as many rules were saved in both, and the check no longer takes first-time feedback for a repeated rule because a general rule could be stretched over it. Repeats found by the 0.28 check are discarded: `/ouroboros:backfill repeats` counts them again.
+
 ## 0.28.0 — 2026-12-25
 
 Four days of real use of 0.27 showed that neither prototype was reaching the work, and that the correction rate cannot judge learning (DESIGN.md §6.6, §9.2). No new mechanism.

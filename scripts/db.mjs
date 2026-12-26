@@ -288,6 +288,18 @@ const MIGRATIONS = [
   );
   CREATE INDEX repeats_session ON repeats(session_id);
   `,
+  // 16 — v0.29: a notice is shown to the user at once and told to Claude with the next
+  // prompt; and the repeats found by the first check, which took first-time feedback for
+  // a repeat, are checked again (`/ouroboros:backfill repeats`)
+  `
+  ALTER TABLE notices ADD COLUMN told_at INTEGER;            -- when Claude was told, in the session it came from
+  UPDATE notices SET told_at = delivered_at;
+  UPDATE learnings SET misses = MAX(0, misses - (SELECT COUNT(DISTINCT session_id) FROM repeats r WHERE r.learning_id = learnings.id AND r.source = 'check'))
+    WHERE id IN (SELECT learning_id FROM repeats WHERE source = 'check');
+  DELETE FROM events WHERE kind = 'miss' AND EXISTS (SELECT 1 FROM repeats r WHERE r.source = 'check' AND r.session_id = events.session_id AND r.learning_id = events.target);
+  DELETE FROM repeats WHERE source = 'check';
+  UPDATE reviews SET repeats = NULL WHERE instrument = 'corrections' AND corrections > 0;
+  `,
 ];
 
 export function openDb(explicitDir) {
@@ -372,8 +384,14 @@ export function monthStart(now = new Date()) {
   return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
 }
 
+/** What the month's own model calls cost, without the background copies (`fork_review`), which have a limit of their own. */
 export function monthSpend(db, now = new Date()) {
-  return db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM reviews WHERE ts >= ?').get(monthStart(now)).total;
+  return db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM reviews WHERE ts >= ? AND mode <> 'fork'").get(monthStart(now)).total;
+}
+
+/** What the month's background copies cost. */
+export function monthForkSpend(db, now = new Date()) {
+  return db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM reviews WHERE ts >= ? AND mode = 'fork'").get(monthStart(now)).total;
 }
 
 /** A review that failed is tried again after this long; one stopped by the budget, as soon as there is budget. */

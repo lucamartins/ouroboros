@@ -298,7 +298,10 @@ export function normalize(p) {
 }
 
 const MEMORY_RE = /\/projects\/[^/]+\/memory\/[^/]+\.md$/;
-const SKILL_RE = /\/skills\/[^/]+\/skill\.md$/i;
+// Any SKILL.md: a skill is often kept in a repository of its own (`my-skills/deploy/SKILL.md`)
+// and linked into `~/.claude/skills`. Until v0.29 only a parent folder named `skills` counted,
+// so a correction that named the real path was refused as "not a skill".
+const SKILL_RE = /\/[^/]+\/skill\.md$/i;
 const CLAUDE_MD_RE = /(^|\/)(claude|claude\.local)\.md$/i;
 
 /**
@@ -333,8 +336,8 @@ export function classifyPath(filePath, cwd) {
   return null;
 }
 
-/** Skill name from a .../skills/<name>/SKILL.md path. */
+/** Skill name from a .../<name>/SKILL.md path. */
 export function skillNameFromPath(filePath) {
-  const m = normalize(filePath).match(/\/skills\/([^/]+)\/skill\.md$/i);
+  const m = normalize(filePath).match(/\/([^/]+)\/skill\.md$/i);
   return m ? m[1] : null;
 }

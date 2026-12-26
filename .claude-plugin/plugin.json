@@ -1,7 +1,7 @@
 {
   "name": "ouroboros",
   "displayName": "Ouroboros",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "description": "Self-learning for Claude Code: reviews your sessions, turns what is worth keeping into memories and skills, and shows usage, value and cost on a local dashboard.",
   "author": {
     "name": "Luca Martins",
@@ -87,16 +87,23 @@
     },
     "fork_review": {
       "type": "boolean",
-      "title": "Background copy review (prototype)",
-      "description": "Instead of the in-session review, a read-only copy of the session, on the same model and with the whole conversation, reviews it in the background while you work, subagents running or not. Costs about US$ 0.35 to 0.60 per review on a large Opus session (inside the monthly budget); skipped when the session runs an older Claude Code than the one installed.",
+      "title": "Background copy review",
+      "description": "Reviews at the pace of Hermes Agent: instead of the in-session review, a read-only copy of the session, on the same model and with the whole conversation, reviews it in the background while you work, subagents running or not. It fixes and extends the skills in use and tells you in the session what it learned. Costs about US$ 0.30 to 0.70 per review on a large Opus session, with a monthly budget of its own.",
       "default": false
     },
-    "fork_review_every_tools": {
+    "fork_review_every_steps": {
       "type": "number",
-      "title": "Tool calls between background copy reviews",
-      "description": "A background copy review runs after this many tool calls, or after \"Turns between reviews\", whichever comes first.",
-      "default": 100,
+      "title": "Steps between background copy reviews",
+      "description": "A background copy review runs at the end of a turn once Claude has taken this many steps (one answer or round of tool calls each) since the last review or since it saved something to a skill itself, or after \"Turns between reviews\", whichever comes first.",
+      "default": 15,
       "min": 1
+    },
+    "fork_review_budget_usd": {
+      "type": "number",
+      "title": "Monthly budget of background copy reviews (USD)",
+      "description": "Background copy reviews stop for the month once they have cost this much; what they leave is read by the end-of-session review. Separate from the monthly budget.",
+      "default": 200,
+      "min": 0
     },
     "skill_reminders": {
       "type": "boolean",
