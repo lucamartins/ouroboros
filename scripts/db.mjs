@@ -269,6 +269,25 @@ const MIGRATIONS = [
   `
   ALTER TABLE sessions ADD COLUMN control INTEGER NOT NULL DEFAULT 0;
   `,
+  // 15 — v0.28: saved rules the user had to repeat (§9.2), and the session's own tool calls
+  `
+  ALTER TABLE sessions ADD COLUMN own_tool_calls INTEGER NOT NULL DEFAULT 0;   -- tool_calls without its subagents'
+  ALTER TABLE reviews ADD COLUMN repeats INTEGER;            -- corrections that repeat a saved rule; NULL: not checked
+  UPDATE reviews SET repeats = 0 WHERE instrument = 'corrections' AND corrections = 0;
+  CREATE TABLE repeats (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    review_id   INTEGER,
+    learning_id TEXT,                              -- NULL: a rule Ouroboros did not write
+    file        TEXT,                              -- where the rule is
+    rule        TEXT,
+    quote       TEXT,                              -- the user's words
+    loaded      INTEGER,                           -- the file was in context before (known only to 'fork')
+    source      TEXT NOT NULL,                     -- check | reviewer | fork
+    ts          INTEGER NOT NULL
+  );
+  CREATE INDEX repeats_session ON repeats(session_id);
+  `,
 ];
 
 export function openDb(explicitDir) {

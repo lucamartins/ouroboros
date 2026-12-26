@@ -1,5 +1,6 @@
 // Stand-in for `claude -p --resume <id> --fork-session`: refuses any call that could write,
 // and answers with the items of OUROBOROS_FAKE_FORK ({ items, repeated, cost, text }).
+if (process.argv.includes('--version')) { console.log(`${process.env.OUROBOROS_FAKE_VERSION || '2.1.358'} (Claude Code)`); process.exit(0); }
 let prompt = '';
 process.stdin.on('data', (d) => (prompt += d));
 process.stdin.on('end', () => {

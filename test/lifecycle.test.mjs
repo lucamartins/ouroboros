@@ -288,18 +288,3 @@ test('a saved learning the user had to repeat is counted, and from the second ti
   assert.match(sug[0].title, /^Saved but repeated: Ask before force pushing/);
   assert.match(sug[0].note, /^fix in the project: reword what is saved/);
 });
-
-test('a correction about something saved before the session is a miss even when the reviewer does not name it', async () => {
-  const { missFromQuote } = await import('../scripts/review-worker.mjs');
-  const [m] = curator.apply(db, { cwd: cwdA, items: [{ kind: 'memory', memory_type: 'feedback', title: 'Never commit directly to main', description: 'Every change goes through a pull request; never commit or push directly to main', confidence: 0.8, owner_checked: true }] });
-  assert.equal(m.status, 'created', m.reason);
-  const l = () => db.prepare('SELECT misses, project FROM learnings WHERE id = ?').get(m.id);
-  const session = (id, started) => ({ id, project: l().project, cwd: cwdA, started_at: started });
-  const later = Date.now() + 60_000;
-  assert.equal(missFromQuote(db, session('q1', later), 'again?! I already told you last week: never commit directly to main, always a pull request'), m.id);
-  assert.equal(missFromQuote(db, session('q1', later), 'never commit directly to main, open a pull request'), m.id);
-  assert.equal(l().misses, 1, 'once per session');
-  assert.equal(missFromQuote(db, session('q2', later), 'no, use tabs for indentation in the makefile'), null, 'another subject');
-  assert.equal(missFromQuote(db, session('q3', Date.now() - 3600_000), 'never commit directly to main, always a pull request'), null, 'saved during this session: the correction that taught it is not a miss');
-  assert.equal(l().misses, 1);
-});

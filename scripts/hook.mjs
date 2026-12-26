@@ -6,11 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { options, optionsFromEnvOnly } from './config.mjs';
-import { autoMemoryStatus, classifyPath, dataDir, memoryDirFor, normalize, projectIdFor, skillNameFromPath } from './paths.mjs';
+import { autoMemoryStatus, classifyPath, dataDir, memoryDirFor, normalize, projectIdFor, repoRoot, skillNameFromPath } from './paths.mjs';
 import { rekeyProjects, retireProfile } from './migrate.mjs';
 import { RUBRIC_SHORT } from './rubric.mjs';
 import { sessionStateText } from './session-state.mjs';
-import { reminderText, skillsFor, skillsSeen } from './skill-use.mjs';
+import { filesOf, mayWrite, reminderText, skillsFor, skillsSeen } from './skill-use.mjs';
+import { listSkills } from './inventory.mjs';
 import { globMatch, loadSettings } from './settings.mjs';
 import { contextTokens, countLines, inheritedLines, isHumanPrompt, readTranscript, usageSince } from './transcript.mjs';
 
@@ -409,15 +410,32 @@ const FORK_RUNNING_MS = 11 * 60 * 1000;
 /**
  * Why a fork review is due at this stop ('periodic', 'tools') or null. Tool calls count
  * as well as user turns: a long stretch of autonomous work teaches as much as a talk.
+ * Only the session's own calls: the copy does not see what a subagent did.
  * One fork per session at a time.
  */
 export function forkReviewDue(db, s, opts, now) {
   const last = db.prepare("SELECT ts, payload FROM events WHERE session_id = ? AND kind = 'fork_requested' ORDER BY id DESC LIMIT 1").get(s.id);
   if (last && now - last.ts < FORK_RUNNING_MS && !db.prepare("SELECT 1 FROM reviews WHERE session_id = ? AND mode = 'fork' AND ts >= ?").get(s.id, last.ts)) return null;
   let toolsBefore = 0;
-  try { toolsBefore = JSON.parse(last?.payload || '{}').tool_calls || 0; } catch { /* count from the start */ }
-  if (s.tool_calls - toolsBefore >= opts.forkReviewEveryTools) return 'tools';
+  try { toolsBefore = JSON.parse(last?.payload || '{}').own_tool_calls || 0; } catch { /* count from the start */ }
+  if (s.own_tool_calls - toolsBefore >= opts.forkReviewEveryTools) return 'tools';
   return s.turns - s.turns_at_last_review >= opts.reviewEveryTurns ? 'periodic' : null;
+}
+
+/**
+ * Whether the user typed `every` turns since the last review request. UserPromptSubmit
+ * also fires for prompts nobody typed (a scheduled task, a background subagent reporting
+ * back, a message from another session), so the counter runs ahead in agentic sessions.
+ * The cadence is in turns the user typed, read the same way the reviews read them; when
+ * they are too few, the counter is set back to what they say.
+ */
+function typedTurnsReached(db, sessionId, s, entries, every) {
+  // A fork's copy of its parent's turns is not this session's.
+  const from = Math.min(Math.max(s.review_requested_line || 0, skipInherited(db, sessionId, entries)), entries.length);
+  const typed = entries.slice(from >= entries.length ? 0 : from).filter(isHumanPrompt).length;
+  if (typed >= every) return true;
+  db.prepare('UPDATE sessions SET turns_at_last_review = ? WHERE id = ?').run(Math.max(s.turns_at_last_review, s.turns - typed), sessionId);
+  return false;
 }
 
 /**
@@ -571,22 +589,23 @@ const handlers = {
   },
 
   PreToolUse(db, input, now) {
-    const file = input.tool_input?.file_path || input.tool_input?.notebook_path;
-    if (!file || !options().skillReminders || !options().learning || isControl(input.cwd)) return;
-    const owners = skillsFor(path.resolve(input.cwd || '.', file), input.cwd);
-    if (!owners.length) return;
+    if (!wantsReminder(input) || isControl(input.cwd)) return;
+    const files = filesOf(input);
+    if (!files.length) return;
+    const skills = listSkills(input.cwd ? [repoRoot(input.cwd) || input.cwd] : []);
     const seen = skillsSeen(db, input.session_id, input.agent_id || null);
-    const missing = owners.filter((n) => !seen.has(n));
-    if (!missing.length) return;
+    const missing = new Map();
+    for (const file of files) for (const n of skillsFor(file, input.cwd, { skills })) if (!seen.has(n) && !missing.has(n)) missing.set(n, file);
+    if (!missing.size) return;
     ensureSession(db, input, now);
-    for (const n of missing) addEvent(db, input, now, 'skill_reminded', n, { file });
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: reminderText(missing) } }));
+    for (const [n, file] of missing) addEvent(db, input, now, 'skill_reminded', n, { file, tool: input.tool_name });
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: reminderText([...missing.keys()], [...missing.values()][0]) } }));
   },
 
   PostToolUse(db, input, now) {
     ensureSession(db, input, now);
-    db.prepare('UPDATE sessions SET tool_calls = tool_calls + 1, turn_tool_calls = turn_tool_calls + 1 WHERE id = ?')
-      .run(input.session_id);
+    db.prepare('UPDATE sessions SET tool_calls = tool_calls + 1, turn_tool_calls = turn_tool_calls + 1, own_tool_calls = own_tool_calls + ? WHERE id = ?')
+      .run(input.agent_id ? 0 : 1, input.session_id);
     const tool = input.tool_name || '';
     const ti = input.tool_input || {};
 
@@ -634,8 +653,8 @@ const handlers = {
   PostToolUseFailure(db, input, now) {
     ensureSession(db, input, now);
     if (input.is_interrupt) return;
-    db.prepare('UPDATE sessions SET tool_calls = tool_calls + 1, turn_tool_calls = turn_tool_calls + 1, tool_fails = tool_fails + 1 WHERE id = ?')
-      .run(input.session_id);
+    db.prepare('UPDATE sessions SET tool_calls = tool_calls + 1, turn_tool_calls = turn_tool_calls + 1, tool_fails = tool_fails + 1, own_tool_calls = own_tool_calls + ? WHERE id = ?')
+      .run(input.agent_id ? 0 : 1, input.session_id);
     const target = targetOf(input.tool_name || '', input.tool_input || {});
     const error = String(input.error || '').slice(0, 400);
     // A streak left open by an earlier turn starts over.
@@ -663,14 +682,18 @@ const handlers = {
     }
 
     // 2. With `fork_review`, a background copy of the session reviews it instead: the
-    // session goes on, whatever its size (the fork reads it from the prompt cache).
+    // session goes on, whatever its size (the fork reads it from the prompt cache). It
+    // does not wait for background subagents to finish: nothing is asked of the session,
+    // and one that orchestrates them almost never stops without some still running.
     if (opts.forkReview) {
       if (!opts.learning || input.stop_hook_active || input.agent_id || s.control) return;
-      if (Array.isArray(input.background_tasks) && input.background_tasks.length) return;
       const due = forkReviewDue(db, s, opts, now);
       if (!due) return;
-      db.prepare('UPDATE sessions SET turns_at_last_review = turns WHERE id = ?').run(input.session_id);
-      addEvent(db, input, now, 'fork_requested', due, { tool_calls: s.tool_calls, turns: s.turns });
+      let entries = null;
+      try { entries = input.transcript_path ? readTranscript(input.transcript_path) : null; } catch { /* unreadable: trust the counter */ }
+      if (due === 'periodic' && entries && !typedTurnsReached(db, input.session_id, s, entries, opts.reviewEveryTurns)) return;
+      db.prepare('UPDATE sessions SET turns_at_last_review = turns, review_requested_line = COALESCE(?, review_requested_line) WHERE id = ?').run(entries?.length ?? null, input.session_id);
+      addEvent(db, input, now, 'fork_requested', due, { own_tool_calls: s.own_tool_calls, tool_calls: s.tool_calls, turns: s.turns });
       spawnWorker(['--session', input.session_id, '--trigger', due], process.env, 'fork-review.mjs');
       return;
     }
@@ -687,20 +710,7 @@ const handlers = {
     // A review is due by the counter. The transcript settles two things before asking.
     let entries = null;
     try { entries = input.transcript_path ? readTranscript(input.transcript_path) : null; } catch { /* unreadable: trust the counter */ }
-    let periodic = turnsSince >= opts.reviewEveryTurns;
-    if (periodic && entries) {
-      // UserPromptSubmit also fires for prompts nobody typed (a scheduled task, a
-      // background subagent reporting back, a message from another session), so the
-      // counter runs ahead in agentic sessions. The cadence is in turns the user typed,
-      // read the same way the reviews read them.
-      // A fork's copy of its parent's turns is not this session's.
-      const from = Math.min(Math.max(s.review_requested_line || 0, skipInherited(db, input.session_id, entries)), entries.length);
-      const typed = entries.slice(from >= entries.length ? 0 : from).filter(isHumanPrompt).length;
-      if (typed < opts.reviewEveryTurns) {
-        periodic = false;
-        db.prepare('UPDATE sessions SET turns_at_last_review = ? WHERE id = ?').run(Math.max(s.turns_at_last_review, s.turns - typed), input.session_id);
-      }
-    }
+    const periodic = turnsSince >= opts.reviewEveryTurns && (!entries || typedTurnsReached(db, input.session_id, s, entries, opts.reviewEveryTurns));
     const trigger = periodic ? 'periodic' : early ? 'recovery' : null;
     if (!trigger) return;
     const line = entries ? entries.length : input.transcript_path ? countLines(input.transcript_path) : null;
@@ -753,6 +763,14 @@ const handlers = {
   },
 };
 
+/** Whether a tool call can get a skill reminder, told before the database is opened: this runs on every shell call. */
+function wantsReminder(input) {
+  const ti = input.tool_input || {};
+  if (!ti.file_path && !ti.notebook_path && !mayWrite(ti.command)) return false;
+  const opts = options();
+  return opts.skillReminders && opts.learning;
+}
+
 async function main() {
   const event = process.argv[2];
   // The reviewer's own model calls run in --safe-mode (no hooks), but guard anyway.
@@ -778,6 +796,7 @@ async function main() {
   }
 
   optionsFromEnvOnly();
+  if (event === 'PreToolUse' && !wantsReminder(input)) return;
   dbApi = await import('./db.mjs');
   const { openDb, logError } = dbApi;
   let db;

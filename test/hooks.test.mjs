@@ -184,7 +184,8 @@ test('with learning off the end-of-session review only measures', async () => {
   assert.equal(measure.status, 'ok', measure.detail);
   assert.equal(measure.instrument, null);
   assert.equal(measure.corrections, 0);
-  assert.equal(d.prepare("SELECT COUNT(*) n FROM reviews WHERE session_id = 's4'").get().n, 2);
+  // (The check for repeated rules has its own row: rules saved earlier still apply.)
+  assert.equal(d.prepare("SELECT COUNT(*) n FROM reviews WHERE session_id = 's4' AND mode <> 'repeats'").get().n, 2);
   const c = await waitFor(() => d.prepare("SELECT * FROM candidates WHERE session_id = 's4'").get());
   assert.equal(c.outcome, null);
   d.close();

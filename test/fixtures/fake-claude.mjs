@@ -49,6 +49,10 @@ process.stdin.on('end', () => {
           ? { id: p.id, verdict: 'merge', merge_into: props[0].id, reason: 'same rule' }
           : { id: p.id, verdict: 'keep', reason: 'new' })),
     };
+  } else if (schema.includes('"rule"')) {
+    // Repeated rules: a correction with SAYS:<text> repeats the first saved rule holding <text>.
+    const rules = [...prompt.matchAll(/^R(\d+)\. (.*)$/gm)];
+    structured = { repeats: [...prompt.matchAll(/^C(\d+)\. .*SAYS:(\w+)/gm)].map((m) => ({ correction: Number(m[1]), rule: Number(rules.find((r) => r[2].includes(m[2]))?.[1] || 999), why: 'same rule' })) };
   } else if (schema.includes('"groups"')) {
     structured = { groups: [] };
   } else if (schema.includes('"bullets"')) {
@@ -78,7 +82,7 @@ process.stdin.on('end', () => {
       }],
     };
   }
-  const valid = ok && (schema.includes('"bullets"') || schema.includes('"edits"') || schema.includes('"verdicts"') || schema.includes('"groups"') || prompt.includes('<digest>'));
+  const valid = ok && (schema.includes('"bullets"') || schema.includes('"edits"') || schema.includes('"verdicts"') || schema.includes('"groups"') || schema.includes('"rule"') || prompt.includes('<digest>'));
   process.stdout.write(JSON.stringify({
     type: 'result',
     is_error: !valid,

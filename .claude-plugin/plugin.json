@@ -1,7 +1,7 @@
 {
   "name": "ouroboros",
   "displayName": "Ouroboros",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Self-learning for Claude Code: reviews your sessions, turns what is worth keeping into memories and skills, and shows usage, value and cost on a local dashboard.",
   "author": {
     "name": "Luca Martins",
@@ -88,7 +88,7 @@
     "fork_review": {
       "type": "boolean",
       "title": "Background copy review (prototype)",
-      "description": "Instead of the in-session review, a read-only copy of the session, on the same model and with the whole conversation, reviews it in the background while you work. Costs about US$ 0.35 per review on a large Opus session (inside the monthly budget).",
+      "description": "Instead of the in-session review, a read-only copy of the session, on the same model and with the whole conversation, reviews it in the background while you work, subagents running or not. Costs about US$ 0.35 to 0.60 per review on a large Opus session (inside the monthly budget); skipped when the session runs an older Claude Code than the one installed.",
       "default": false
     },
     "fork_review_every_tools": {
@@ -101,7 +101,7 @@
     "skill_reminders": {
       "type": "boolean",
       "title": "Skill reminders (prototype)",
-      "description": "Tells Claude to load the skills that cover its task, and reminds it once per session when it edits a file whose skill is not loaded. Skills are matched by their `paths` frontmatter and by skillPaths in ~/.ouroboros/config.json.",
+      "description": "Tells Claude to load the skills that cover its task, and reminds it once per session when it edits a file whose skill is not loaded, with the edit tools or from the shell. Skills are matched by their `paths` frontmatter and by skillPaths in ~/.ouroboros/config.json.",
       "default": false
     }
   }
