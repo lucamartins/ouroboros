@@ -2,6 +2,19 @@
 
 All notable changes to Ouroboros. Versions follow [semantic versioning](https://semver.org/) (pre-1.0: a minor version may change behavior). The reasoning behind each change is in [DESIGN.md](DESIGN.md).
 
+## 0.34.0 — 2026-12-27
+
+Skills become the main home of what is learned (DESIGN.md §7.5, §6.9).
+
+- Preferences and procedures about a topic now share one skill, instead of a separate `learned-prefs-…` skill for preferences. What matters only for certain files is still a rule.
+- **Learned skills and rules lose the `learned-` prefix** and are named after their topic. Yours are renamed at the next session start, with their history, their pointers and their undo; a notice lists them. A name you already use is left alone.
+- When a project's memories on a topic add up, the new skill takes them in and archives them, in one undoable step.
+- No more limit of 30 learned skills: none is refused or archived because of how many there are. Unused ones are still archived after 60 days. `limits.learnedSkills` is ignored.
+- **Large skills are split, with your approval.** For a skill over 15,000 characters, a daily review proposes which sections to move to `references/`. The text is moved word for word, and one undo puts it back.
+- System shows the listing of skills each session loads against what Claude Code gives it, in a 200K and a 1M context, and which plugins fill it. Past it, Claude Code drops the descriptions of the skills used least.
+- Fixed: skills of plugins that name their own skill folders were missing from the inventory.
+- Fixed: undoing a change that wrote the same file more than once was refused as a conflict.
+
 ## 0.33.0 — 2026-12-26
 
 A project's files are compared with each other (DESIGN.md §6.8).

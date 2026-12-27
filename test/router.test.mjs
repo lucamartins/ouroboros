@@ -41,16 +41,18 @@ after(() => {
 
 const auto = { actor: 'inloop', autonomy: 'auto' };
 
-test('a preference about a topic becomes a personal skill only the model invokes, written without approval', () => {
-  const [r] = curator.apply(db, { cwd: proj, items: [{ kind: 'preference', topic: 'Code review', text: 'Review comments are phrased as questions, never as orders', confidence: 0.8 }] }, auto);
+test('one fact about a topic becomes a personal skill named after it, written without approval', () => {
+  const about = { kind: 'skill', scope: 'global', name: 'code-review', description: 'How the user wants reviews written. Use when reviewing a diff.', confidence: 0.8 };
+  // Also from the end-of-session reviewer, whose procedures always wait.
+  const [r] = curator.apply(db, { cwd: proj, items: [{ ...about, title: 'Comments are questions', text: 'Review comments are phrased as questions, never as orders' }] }, { actor: 'background', autonomy: 'auto' });
   assert.equal(r.status, 'created', r.reason);
-  assert.equal(path.resolve(r.path), path.join(claude, 'skills', 'learned-prefs-code-review', 'SKILL.md'));
+  assert.equal(path.resolve(r.path), path.join(claude, 'skills', 'code-review', 'SKILL.md'));
   const text = fs.readFileSync(r.path, 'utf8');
-  assert.match(text, /name: learned-prefs-code-review\ndescription: The user's preferences about Code review\. Use whenever the task involves Code review\.\nuser-invocable: false/);
-  assert.match(text, /# Preferences: Code review\n\n- Review comments are phrased as questions, never as orders\n/);
+  assert.match(text, /name: code-review\ndescription: How the user wants reviews written\. Use when reviewing a diff\.\nmetadata:/);
+  assert.match(text, /# Code review\n\n- Review comments are phrased as questions, never as orders\n/);
   assert.doesNotMatch(fs.readFileSync(path.join(claude, 'CLAUDE.md'), 'utf8'), /Review comments/);
 
-  // The next preference on the topic is a line in the same home; the same one is a duplicate.
+  // The next fact of the topic is a line in the same skill ("preference" is how it was proposed until v0.33); the same one is a duplicate.
   const [again, dup] = curator.apply(db, { cwd: proj, items: [
     { kind: 'preference', topic: 'code-review', text: 'Approve only after the tests ran locally', confidence: 0.8 },
     { kind: 'preference', topic: 'code review', text: 'Review comments are phrased as questions, never as orders', confidence: 0.8 },
@@ -62,11 +64,11 @@ test('a preference about a topic becomes a personal skill only the model invokes
 });
 
 test('a preference tied to files becomes a path-scoped user rule; adding to it needs no approval, a hand-written rule still does', () => {
-  const [r] = curator.apply(db, { cwd: proj, items: [{ kind: 'preference', topic: 'Python', paths: ['**/*.py'], text: 'Type hints on every public function', confidence: 0.8 }] }, auto);
+  const [r] = curator.apply(db, { cwd: proj, items: [{ kind: 'rule', topic: 'Python', paths: ['**/*.py'], text: 'Type hints on every public function', confidence: 0.8 }] }, auto);
   assert.equal(r.status, 'created', r.reason);
-  const file = path.join(claude, 'rules', 'learned-python.md');
+  const file = path.join(claude, 'rules', 'python.md');
   assert.equal(path.resolve(r.path), file);
-  assert.match(fs.readFileSync(file, 'utf8'), /^---\npaths:\n  - "\*\*\/\*\.py"\n---\n\n# Python \(learned preferences\)\n\n- Type hints on every public function\n$/);
+  assert.match(fs.readFileSync(file, 'utf8'), /^---\npaths:\n  - "\*\*\/\*\.py"\n---\n\n# Python\n\n- Type hints on every public function\n$/);
 
   const [more] = curator.apply(db, { cwd: proj, items: [{ kind: 'preference', topic: 'python', paths: ['**/*.py'], text: 'Use pathlib instead of os.path', confidence: 0.8 }] }, auto);
   assert.equal(more.status, 'patched', more.reason);
@@ -84,19 +86,21 @@ test('a preference tied to files becomes a path-scoped user rule; adding to it n
   assert.ok(!fs.existsSync(file) && fs.existsSync(mine));
 });
 
-test('a preference without a topic is refused; a global fact still waits for approval', () => {
-  const [bad, global] = curator.apply(db, { cwd: proj, items: [
-    { kind: 'preference', text: 'Prefers short answers', confidence: 0.8 },
+test('a skill of one fact without a name and a rule without files are refused; a global fact still waits for approval', () => {
+  const [bad, everywhere, global] = curator.apply(db, { cwd: proj, items: [
+    { kind: 'skill', scope: 'global', text: 'Prefers short answers', confidence: 0.8 },
+    { kind: 'rule', topic: 'answers', text: 'Prefers short answers', confidence: 0.8 },
     { kind: 'global', text: 'Works on Windows with Git Bash', confidence: 0.8 },
   ] }, auto);
   assert.equal(bad.status, 'rejected');
-  assert.match(bad.reason, /needs a "topic"/);
+  assert.match(bad.reason, /needs a "name"/);
+  assert.match(everywhere.reason, /needs "paths"/);
   assert.equal(global.status, 'queued');
   for (const c of db.prepare("SELECT id FROM candidates WHERE outcome = 'queued'").all()) curator.decideQueued(db, c.id, false);
 });
 
 test('in session, a new item whose topic has an owner is sent back to patch it; owner_checked passes', () => {
-  const item = { kind: 'preference', topic: 'commits', text: 'Commit messages use the conventional commits format, with the scope in lowercase', confidence: 0.8 };
+  const item = { kind: 'skill', scope: 'global', name: 'commits', title: 'Commit format', description: 'How the user writes commits. Use when committing.', text: 'Commit messages use the conventional commits format, with the scope in lowercase', confidence: 0.8 };
   const owners = router.findOwners(item.text, proj);
   assert.equal(owners.length, 1);
   assert.equal(owners[0].file, path.join(claude, 'skills', 'commit', 'SKILL.md'));
@@ -105,7 +109,7 @@ test('in session, a new item whose topic has an owner is sent back to patch it; 
   const [held] = curator.apply(db, { cwd: proj, items: [item] }, { ...auto, ownerCheck: true });
   assert.equal(held.status, 'has_owner');
   assert.match(held.reason, /commit[\\/]SKILL\.md already speaks about this; read it and patch it instead/);
-  assert.ok(!fs.existsSync(path.join(claude, 'skills', 'learned-prefs-commits')));
+  assert.ok(!fs.existsSync(path.join(claude, 'skills', 'commits')));
 
   const [patched] = curator.apply(db, { cwd: proj, items: [{ op: 'patch', kind: 'skill', target: owners[0].file, section: 'Message format', append: 'The scope is lowercase.', title: 'Lowercase commit scope' }] }, { ...auto, ownerCheck: true });
   // The commit skill is the user's own: the line waits for them, and is known meanwhile (v0.24).
@@ -134,8 +138,8 @@ test('the reviewer, the screen and the learn skill carry the same destinations',
   const skill = fs.readFileSync(path.join(root, 'skills', 'learn', 'SKILL.md'), 'utf8');
   const block = /<!-- destinations:start[^>]*-->\n([\s\S]*?)\n<!-- destinations:end -->/.exec(skill)?.[1];
   assert.equal(block, text, 'skills/learn/SKILL.md is out of step with scripts/router.mjs (DESTINATIONS)');
-  assert.ok(worker.LEARN_SCHEMA.properties.items.items.properties.kind.enum.includes('preference'));
-  assert.ok(triage.TRIAGE_SCHEMA.properties.verdicts.items.properties.rewrite.properties.kind.enum.includes('preference'));
+  assert.ok(worker.LEARN_SCHEMA.properties.items.items.properties.kind.enum.includes('rule'));
+  assert.ok(triage.TRIAGE_SCHEMA.properties.verdicts.items.properties.rewrite.properties.kind.enum.includes('rule'));
 });
 
 test('an owner is found whatever the size of the knowledge, and by topic when no word is shared', async () => {
@@ -156,7 +160,7 @@ test('an owner is found whatever the size of the knowledge, and by topic when no
     assert.deepEqual(router.findOwners('Sign every one with the GPG key', cwd, { topic: 'code review' }), []);
     const [held] = curator.apply(db, { cwd, items: [{ kind: 'preference', topic: 'commits', text: 'Sign every one with the GPG key', confidence: 0.8 }] }, { actor: 'inloop', autonomy: 'auto', ownerCheck: true });
     assert.equal(held.status, 'has_owner');
-    assert.ok(!fs.existsSync(path.join(small, 'claude', 'skills', 'learned-prefs-commits')));
+    assert.ok(!fs.existsSync(path.join(small, 'claude', 'skills', 'commits')));
   } finally {
     process.env.CLAUDE_CONFIG_DIR = prev;
   }

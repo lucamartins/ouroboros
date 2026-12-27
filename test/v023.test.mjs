@@ -374,7 +374,7 @@ test('a learned file deleted outside Ouroboros becomes "removed", is not counted
   fs.rmSync(path.dirname(sk.path), { recursive: true });
   assert.equal(curator.reconcile(db).removed.length, 2);
   assert.equal(db.prepare('SELECT status FROM learnings WHERE id = ?').get(m.id).status, 'removed');
-  assert.equal(learnedSkills(), skillsBefore - 1, 'a deleted skill no longer counts against the budget');
+  assert.equal(learnedSkills(), skillsBefore - 1, 'a deleted skill no longer counts');
   assert.doesNotMatch(read(indexFile), /never-rebase-shared-branches\.md/, 'the index line that pointed at nothing is gone');
   assert.equal(db.prepare("SELECT op FROM writes WHERE file = ? ORDER BY id DESC").get(indexFile).op, 'cleanup', 'through the ledger');
   const notice = db.prepare("SELECT text FROM notices WHERE text LIKE '%deleted outside Ouroboros%' ORDER BY id DESC").all().map((n) => n.text).join('\n');

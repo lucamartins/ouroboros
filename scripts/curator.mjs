@@ -17,7 +17,7 @@ import { getMeta, logError, openDb, setMetaOnce } from './db.mjs';
 import { listMemories, listMemoriesIn, listSkills, parseFrontmatter } from './inventory.mjs';
 import { inInstalledPlugin, knowledgeKind, listedSkillPath, PATCHABLE, sameFile } from './knowledge.mjs';
 import { claudeDir, classifyPath, gitRoot, globalInstructionsFile, memoryDirFor, normalize, ouroborosDir, projectIdFor, readKnowledgeFile, repoRoot } from './paths.mjs';
-import { cleanPaths, findOwners, preferenceHome } from './router.mjs';
+import { cleanPaths, findByName, findOwners, ruleFile } from './router.mjs';
 import { addObservations, closeObservations, sessionStateText } from './session-state.mjs';
 import { ensureSettingsFile, expandHome, loadSettings, routeFor } from './settings.mjs';
 import { addedText, revertChange } from './textdiff.mjs';
@@ -289,20 +289,25 @@ function normalizeItem(raw, payload) {
   const item = { ...raw };
   delete item.ownFile; // set by code only (a file Ouroboros created), never by a proposal
   delete item.ownUntouched;
+  delete item.oneFact;
   // One spelling of a file target for every check that follows: "~/.claude/CLAUDE.md"
   // names the same file as its absolute path, and must meet the same approval rules.
   if (typeof item.target === 'string' && path.isAbsolute(expandHome(item.target.trim()))) item.target = path.resolve(expandHome(item.target.trim()));
   if (item.op === 'write_file') return supportFile(item, payload);
   item.op = item.op === 'patch' ? 'patch' : 'create';
   // "profile" is the kind used before global facts moved to the global CLAUDE.md.
-  item.kind = ['memory', 'skill', 'global', 'preference'].includes(item.kind) ? item.kind : item.kind === 'profile' ? 'global' : 'memory';
-  item.scope = item.scope === 'global' || item.kind === 'preference' ? 'global' : 'project';
+  // "preference" is the kind used until v0.33: with `paths` a rule, without them a skill.
+  const legacy = item.kind === 'preference';
+  if (legacy) item.kind = cleanPaths(item.paths).length ? 'rule' : 'skill';
+  item.kind = ['memory', 'skill', 'global', 'rule'].includes(item.kind) ? item.kind : item.kind === 'profile' ? 'global' : 'memory';
+  item.scope = item.scope === 'global' || item.kind === 'rule' || legacy ? 'global' : 'project';
   item.confidence = Math.min(0.9, Math.max(0.3, Number(item.confidence) || 0.6));
   item.trigger = payload.trigger || 'manual';
   item.projectDir = item.project_dir || payload.cwd || process.cwd();
   if (item.kind === 'memory' && item.scope === 'global') item.kind = 'global';
   if (item.kind === 'global') return item.op === 'create' ? globalFact(item) : { ...item, kind: 'instructions', scope: 'global' };
-  if (item.kind === 'preference' && item.op === 'create') return preference(item);
+  if (item.kind === 'rule' && item.op === 'create') return ruleItem(item);
+  if (item.kind === 'skill' && item.op === 'create' && !String(item.body || '').trim() && (item.text || legacy)) return factSkill(item);
   return item;
 }
 
@@ -336,7 +341,7 @@ function resolveSupportFile(item, settings) {
     const p = path.resolve(expandHome(named));
     skill = /^skill\.md$/i.test(path.basename(p)) ? p : path.join(p, 'SKILL.md');
   } else if (named) {
-    skill = skillsInScope(item, settings).find((x) => x.name === named || x.name === `learned-${named}`)?.file || null;
+    skill = findByName(skillsInScope(item, settings), named)?.file || null;
   }
   if (!skill || !fs.existsSync(skill)) return { error: `skill not found: ${named || '(none)'}` };
   if (inInstalledPlugin(skill)) return { error: PLUGIN_FILE };
@@ -381,25 +386,48 @@ function writeSupportFile(db, batch, item, settings) {
   return { status: 'patched', id, kind: 'skill', path: t.file, title: `${name}/${item.file}` };
 }
 
-/** The one sentence a preference or global fact states. */
+/** The one sentence a rule, a one-fact skill or a global fact states. */
 function factText(item) {
   return String(item.text || item.append || item.body || item.description || item.title || '').replace(/\s+/g, ' ').trim();
 }
 
+const bullet = (text) => (/^[-*]\s/.test(text) ? text : `- ${text}`);
+
 /**
- * A preference valid on every project that matters for one topic or one kind of file
- * (router.mjs): a line in that topic's home. When the home exists, the item becomes an
- * addition to it; when it does not, it is created with this first line.
+ * A fact that matters only with certain files, on every project: a line in the user rule
+ * of its topic, which Claude Code loads with those files. When the rule file exists the
+ * item becomes an addition to it; when it does not, it is created with this first line.
  */
-function preference(item) {
+function ruleItem(item) {
   const text = factText(item);
-  const topic = slug(item.topic || '', 32);
-  if (!topic || !text) return { ...item, invalid: 'a preference needs a "topic" (one or two words) and a "text"' };
+  const topic = slug(item.topic || item.name || '', 32);
+  if (!topic || !text) return { ...item, invalid: 'a rule needs a "topic" (one or two words) and a "text"' };
   const paths = cleanPaths(item.paths);
-  const { home, file, name } = preferenceHome(topic, paths);
-  const base = { ...item, scope: 'global', topicSlug: topic, paths, prefHome: home, prefFile: file, prefName: name, prefText: text, title: item.title || text.slice(0, 120) };
-  if (!fs.existsSync(file)) return base;
-  return { ...base, op: 'patch', kind: home === 'skill' ? 'skill' : 'rules', target: file, append: /^[-*]\s/.test(text) ? text : `- ${text}`, section: '', ownFile: true };
+  if (!paths.length) return { ...item, invalid: 'a rule needs "paths" (the files it is about); what is about a topic goes in a skill' };
+  const file = ruleFile(topic);
+  const base = { ...item, scope: 'global', topicSlug: topic, paths, homeFile: file, factText: text, title: item.title || text.slice(0, 120) };
+  return fs.existsSync(file) ? { ...base, op: 'patch', kind: 'rules', target: file, append: bullet(text), section: '' } : base;
+}
+
+/**
+ * A skill proposed with one sentence (`text`) instead of a body: what is known about its
+ * topic so far. When a skill of that name exists the sentence is added to it; when not, the
+ * skill starts with it and grows with the topic.
+ */
+function factSkill(item) {
+  const text = factText({ ...item, description: '', title: '' });
+  const topic = String(item.topic || item.name || '').replace(/\s+/g, ' ').trim();
+  const name = slug(item.name || topic, 56);
+  if (!topic || !name || !text) return { ...item, invalid: 'a skill given as one fact needs a "name" (its topic, in one to three words) and a "text"' };
+  const base = { ...item, name, factText: text, oneFact: true, factTitle: item.title || text.slice(0, 120) };
+  const settings = loadSettings();
+  const there = findByName(skillsInScope(item, settings).filter((s) => item.scope !== 'global' || normalize(s.file).startsWith(`${normalize(path.join(claudeDir(), 'skills'))}/`)), name);
+  if (there) return { ...base, op: 'patch', target: there.file, append: bullet(text), section: '', title: base.factTitle, description: undefined };
+  const heading = topic.replace(/[-_]+/g, ' ');
+  return {
+    ...base, title: base.factTitle, heading: heading[0].toUpperCase() + heading.slice(1), body: bullet(text),
+    description: item.description || `What was learned about ${topic.replace(/-/g, ' ')}. Use whenever the task involves ${topic.replace(/-/g, ' ')}.`,
+  };
 }
 
 /**
@@ -535,24 +563,20 @@ function createMemory(db, batch, item, settings, payload) {
   return { status: 'created', id, kind: 'memory', path: file, title, warning: budgetWarning(entries, settings.limits.memoryIndexLines, settings, 'MEMORY.md') };
 }
 
-function createSkill(db, batch, item, settings) {
+function createSkill(db, batch, item, settings, payload) {
+  if (item.invalid) return { status: 'rejected', reason: item.invalid };
   const title = String(item.title || '').trim();
   const description = String(item.description || '').replace(/\s+/g, ' ').trim();
   if (!title || !description || !String(item.body || '').trim()) return { status: 'rejected', reason: 'skill needs a title, a description and a body' };
   if (description.length > settings.limits.skillDescriptionChars) {
     return { status: 'rejected', reason: `description has ${description.length} chars; the limit is ${settings.limits.skillDescriptionChars}` };
   }
-  const active = db.prepare("SELECT COUNT(*) n FROM learnings WHERE kind = 'skill' AND status = 'active' AND origin_session IS NOT 'native'").get().n;
-  if (active + 1 > settings.limits.learnedSkills) {
-    return { status: 'over_budget', reason: `${active}/${settings.limits.learnedSkills} learned skills; merge or forget one first` };
-  }
 
   const route = item.scope === 'project' ? routeFor(settings, item.projectDir) : null;
-  let base = slug(item.name || title);
+  const base = slug(item.name || title);
   let dir;
   let link = null;
   if (item.scope === 'global') {
-    if (!base.startsWith('learned-')) base = `learned-${base}`.slice(0, 56);
     dir = path.join(claudeDir(), 'skills', base);
   } else if (route) {
     dir = path.join(path.resolve(expandHome(route.skillsDir)), base);
@@ -566,40 +590,55 @@ function createSkill(db, batch, item, settings) {
   if (dup) return { status: 'duplicate', target: dup.file, existing: dup.name, reason: `skill "${dup.name}" covers this; patch it instead` };
 
   const id = newId();
-  batch.write(file, renderSkill({ name: base, description, title, id, confidence: item.confidence, trigger: item.trigger, body: item.body }), { learningId: id, op: 'create' });
+  batch.write(file, renderSkill({ name: base, description, title: item.heading || title, id, confidence: item.confidence, trigger: item.trigger, body: item.body }), { learningId: id, op: 'create' });
   if (link) batch.write(link, { link: dir }, { learningId: id, op: 'create' });
   upsertLearning(db, { id, kind: 'skill', scope: item.scope, project: item.scope === 'project' ? projectIdFor(item.projectDir) : null, name: base, title, path: file, confidence: item.confidence, trigger: item.trigger });
-  return { status: 'created', id, kind: 'skill', path: file, title, warning: budgetWarning(active + 1, settings.limits.learnedSkills, settings, 'learned skills') };
+  const { absorbed, kept } = absorbMemories(db, batch, item, payload);
+  return {
+    status: 'created', id, kind: 'skill', path: file, title, ...(absorbed.length ? { absorbed } : {}),
+    warning: kept.length ? `not archived, so still in the project's memory: ${kept.join('; ')}` : undefined,
+  };
 }
 
-function createPreference(db, batch, item, settings) {
+/**
+ * The project memories a new skill replaces (`absorbs`: their paths): facts of one topic
+ * saved one by one until there were enough for a skill. They are archived in the skill's own
+ * ledger batch, so one undo removes the skill and brings them back. Only memories of the
+ * item's project that Ouroboros wrote and nobody edited since; the others stay.
+ */
+function absorbMemories(db, batch, item, payload) {
+  const absorbed = [];
+  const kept = [];
+  const dir = normalize(memoryDirFor({ memoryDir: payload?.memory_dir, cwd: item.projectDir }));
+  for (const given of new Set((Array.isArray(item.absorbs) ? item.absorbs : []).map(String))) {
+    const file = path.resolve(dir, expandHome(given.trim()));
+    const l = db.prepare("SELECT * FROM learnings WHERE lower(path) = lower(?) AND kind = 'memory' AND status = 'active'").get(file);
+    if (!l || normalize(path.dirname(file)) !== dir || l.pinned || !ownUntouched(db, file)) { kept.push(`${path.basename(file)} (${!l ? 'not a memory Ouroboros saved in this project' : l.pinned ? 'you chose to keep it' : 'edited by hand'})`); continue; }
+    archiveMemory(db, batch, l);
+    db.prepare("UPDATE learnings SET status = 'archived', updated_at = ? WHERE id = ?").run(Date.now(), l.id);
+    absorbed.push(l.title);
+  }
+  return { absorbed, kept };
+}
+
+/** Move a memory to the archive and take its line out of MEMORY.md. */
+function archiveMemory(db, batch, l) {
+  const content = readOrNull(l.path);
+  if (content === null) throw new Error(`file not found: ${l.path}`);
+  batch.write(path.join(ouroborosDir(), 'archive', `${today()}-${l.id}-${path.basename(l.path)}`), content, { learningId: l.id, op: 'archive' });
+  batch.write(l.path, null, { learningId: l.id, op: 'archive' });
+  const indexFile = path.join(path.dirname(l.path), 'MEMORY.md');
+  const idx = readOrNull(indexFile);
+  if (idx !== null) batch.write(indexFile, withoutIndexLine(idx, path.basename(l.path)), { learningId: l.id, op: 'archive' });
+}
+
+function createRule(db, batch, item) {
   if (item.invalid) return { status: 'rejected', reason: item.invalid };
-  if (containsSecret(item.prefText, item.title, item.description)) return { status: 'rejected', reason: 'looks like it contains a secret (token, key or password); never store secrets' };
-  const topicTitle = String(item.topic).replace(/\s+/g, ' ').trim();
   const id = newId();
-  const line = /^[-*]\s/.test(item.prefText) ? item.prefText : `- ${item.prefText}`;
-  if (item.prefHome === 'rules') {
-    const content = ['---', 'paths:', ...item.paths.map((p) => `  - ${JSON.stringify(p)}`), '---', '', `# ${topicTitle} (learned preferences)`, '', line, ''].join('\n');
-    batch.write(item.prefFile, content, { learningId: id, op: 'create' });
-    upsertLearning(db, { id, kind: 'rules', scope: 'global', name: path.basename(item.prefFile, '.md'), title: item.title, path: item.prefFile, confidence: item.confidence, trigger: item.trigger });
-    return { status: 'created', id, kind: 'rules', path: item.prefFile, title: item.title };
-  }
-  const description = String(item.description || `The user's preferences about ${topicTitle}. Use whenever the task involves ${topicTitle}.`).replace(/\s+/g, ' ').trim();
-  if (description.length > settings.limits.skillDescriptionChars) {
-    return { status: 'rejected', reason: `description has ${description.length} chars; the limit is ${settings.limits.skillDescriptionChars}` };
-  }
-  const active = db.prepare("SELECT COUNT(*) n FROM learnings WHERE kind = 'skill' AND status = 'active' AND origin_session IS NOT 'native'").get().n;
-  if (active + 1 > settings.limits.learnedSkills) {
-    return { status: 'over_budget', reason: `${active}/${settings.limits.learnedSkills} learned skills; merge or forget one first` };
-  }
-  const content = [
-    '---', `name: ${item.prefName}`, `description: ${yamlStr(description)}`, 'user-invocable: false',
-    'metadata:', '  origin: ouroboros', `  id: ${id}`, `  confidence: ${item.confidence}`, `  created: ${today()}`, `  trigger: ${item.trigger}`,
-    '---', '', `# Preferences: ${topicTitle}`, '', line, '',
-  ].join('\n');
-  batch.write(item.prefFile, content, { learningId: id, op: 'create' });
-  upsertLearning(db, { id, kind: 'skill', scope: 'global', name: item.prefName, title: item.title, path: item.prefFile, confidence: item.confidence, trigger: item.trigger });
-  return { status: 'created', id, kind: 'skill', path: item.prefFile, title: item.title, warning: budgetWarning(active + 1, settings.limits.learnedSkills, settings, 'learned skills') };
+  const content = ['---', 'paths:', ...item.paths.map((p) => `  - ${JSON.stringify(p)}`), '---', '', `# ${String(item.topic || item.name).replace(/\s+/g, ' ').trim()}`, '', bullet(item.factText), ''].join('\n');
+  batch.write(item.homeFile, content, { learningId: id, op: 'create' });
+  upsertLearning(db, { id, kind: 'rules', scope: 'global', name: path.basename(item.homeFile, '.md'), title: item.title, path: item.homeFile, confidence: item.confidence, trigger: item.trigger });
+  return { status: 'created', id, kind: 'rules', path: item.homeFile, title: item.title };
 }
 
 /** Whether Ouroboros created this file (so adding to it is not a change to something a person wrote). */
@@ -646,7 +685,7 @@ function resolvePatchTarget(db, item, settings, payload) {
     return { file: kind === 'skill' ? listedSkillPath(file, item.projectDir) : file, kind };
   }
   if (item.kind === 'skill') {
-    const s = skillsInScope(item, settings).find((x) => x.name === target || x.name === `learned-${target}`);
+    const s = findByName(skillsInScope(item, settings), target);
     return s ? { file: s.file, kind: 'skill' } : null;
   }
   const dir = memoryDirFor({ memoryDir: payload.memory_dir, cwd: item.projectDir });
@@ -712,9 +751,9 @@ function patchItem(db, batch, item, settings, payload) {
   const before = readKnowledgeFile(t.file);
   if (before === null) return { status: 'rejected', reason: `file not found: ${t.file}` };
 
-  if (item.prefText) {
-    const dup = findSimilar(statements(before), item.prefText);
-    if (dup) return { status: 'duplicate', target: t.file, existing: dup.text, reason: 'that preference is already saved there; patch that line instead' };
+  if (item.factText) {
+    const dup = findSimilar(statements(before), item.factText);
+    if (dup) return { status: 'duplicate', target: t.file, existing: dup.text, reason: 'that is already saved there; patch that line instead' };
   }
   if (item.globalFact) {
     const dup = findSimilar(statements(before), item.globalFact);
@@ -835,14 +874,15 @@ export function needsApproval(item, actor, autonomy) {
   if (autonomy === 'auto') return false;
   if (autonomy === 'queue') return true;
   // hybrid: confident facts go in; skills and tentative items wait.
-  return item.kind === 'skill' || item.confidence < 0.7;
+  return (item.kind === 'skill' && !item.oneFact) || item.confidence < 0.7;
 }
 
 /** Kinds of file a person writes: a change to one waits for them, unless Ouroboros created the file. */
 const PERSON_WRITTEN = ['rules', 'instructions', 'skill'];
 
 function backgroundSkill(item, actor) {
-  return actor === 'background' && item.op !== 'patch' && item.kind === 'skill';
+  // One sentence about a topic is a fact, not a procedure: it follows the autonomy setting.
+  return actor === 'background' && item.op !== 'patch' && item.kind === 'skill' && !item.oneFact;
 }
 
 /** Why a proposal waits, for the line the session shows. */
@@ -856,7 +896,8 @@ function waitReason(item, actor, autonomy) {
 /**
  * Write the whole new text of knowledge files whose edits were validated, all of them or
  * none, in one transaction and one ledger batch, so one undo reverts them together.
- * `files`: [{ file, after, expectBefore, description }].
+ * `files`: [{ file, after, expectBefore, description, support }]; `support` marks a file that
+ * takes text moved out of the SKILL.md just before it in the list, and may not exist yet.
  */
 export function writeTexts(db, { files, title, why = null, confidence = 0.6, trigger = 'session_end', actor = 'background', sessionId = null }) {
   const kinds = files.map((f) => knowledgeKind(f.file));
@@ -866,8 +907,15 @@ export function writeTexts(db, { files, title, why = null, confidence = 0.6, tri
     db.exec('BEGIN IMMEDIATE');
     const refuse = (status, reason) => { batch.rollback(); db.exec('ROLLBACK'); return { status, reason }; };
     let result = null;
-    for (const [i, { file, after, expectBefore, description }] of files.entries()) {
+    for (const [i, { file, after, expectBefore, description, support }] of files.entries()) {
       // Read under the write lock: another writer may have changed the file meanwhile.
+      if (support) {
+        const now = readOrNull(file);
+        if (!result || !normalize(file).startsWith(`${normalize(path.dirname(result.path))}/references/`)) return refuse('rejected', `not a reference file of the skill: ${file}`);
+        if (now !== expectBefore) return refuse('stale', 'the file changed while the change was being prepared');
+        batch.write(file, after, { learningId: result.id, op: 'patch' });
+        continue;
+      }
       const before = readKnowledgeFile(file);
       if (before === null) return refuse('rejected', `file not found: ${file}`);
       if (expectBefore !== undefined && before !== expectBefore) return refuse('stale', 'the file changed while the change was being prepared');
@@ -901,8 +949,8 @@ function runItem(db, item, settings, payload, actor, { dryRun = false } = {}) {
     let result;
     if (item.op === 'patch') result = patchItem(db, batch, item, settings, payload);
     else if (item.op === 'write_file') result = writeSupportFile(db, batch, item, settings);
-    else if (item.kind === 'preference') result = createPreference(db, batch, item, settings);
-    else if (item.kind === 'skill') result = createSkill(db, batch, item, settings);
+    else if (item.kind === 'rule') result = createRule(db, batch, item);
+    else if (item.kind === 'skill') result = createSkill(db, batch, item, settings, payload);
     else result = createMemory(db, batch, item, settings, payload);
     if (dryRun) {
       db.exec('ROLLBACK');
@@ -978,7 +1026,7 @@ export function apply(db, payload, { actor = 'manual', autonomy = 'auto', ownerC
   for (const raw of items) {
     const normalized = normalizeItem(raw, payload || {});
     const item = promote ? promoteToGlobal(db, normalized, payload || {}) : normalized;
-    if (containsSecret(item.title, item.description, item.body, item.text, item.new, item.append, item.prefText, item.globalFact)) {
+    if (containsSecret(item.title, item.description, item.body, item.text, item.new, item.append, item.factText, item.globalFact)) {
       results.push({ status: 'rejected', title: item.title, reason: 'looks like it contains a secret (token, key or password); never store secrets' });
       continue;
     }
@@ -1002,10 +1050,10 @@ export function apply(db, payload, { actor = 'manual', autonomy = 'auto', ownerC
     // In session nothing screens a new item against the files that own its topic, so the
     // curator looks: when one speaks about the same thing, Claude reads it and patches it
     // (or says it checked). The end-of-session path has the screen for this.
-    if (ownerCheck && !raw.owner_checked && item.kind !== 'skill' && (item.op === 'create' || item.globalFact || item.prefText)) {
+    if (ownerCheck && !raw.owner_checked && !item.invalid && (item.op === 'create' || item.globalFact || item.factText)) {
       // The statement itself, without the body: a long body would ask for more shared words than any passage has.
-      const said = [...new Set([item.title, item.prefText || item.globalFact || item.description].filter(Boolean))].join(' ');
-      const owners = findOwners(said, item.projectDir, { exclude: [item.target, item.prefFile], topic: item.kind === 'preference' || item.prefText ? item.topic : '' });
+      const said = [...new Set([item.title, item.factText || item.globalFact || item.description].filter(Boolean))].join(' ');
+      const owners = findOwners(said, item.projectDir, { exclude: [item.target, item.homeFile], topic: item.factText ? item.topic || item.name : item.kind === 'skill' ? item.name : '' });
       if (owners.length) {
         results.push({
           status: 'has_owner', title: item.title, owners: owners.map((o) => ({ file: o.file, kind: o.kind, heading: o.heading, excerpt: o.excerpt })),
@@ -1316,8 +1364,11 @@ export function undo(db, { id, last, batch } = {}) {
   if (!batchRow) return { status: 'nothing', reason: batch ? 'that change was already undone' : id ? `no write to undo for ${id}` : 'nothing to undo' };
   const writes = db.prepare('SELECT * FROM writes WHERE batch = ? ORDER BY id').all(batchRow.batch);
 
+  // A file written more than once in the batch (MEMORY.md, a line per memory) goes back in one step.
+  const byFile = new Map();
+  for (const w of writes) byFile.set(w.file, byFile.has(w.file) ? { ...byFile.get(w.file), after: w.after } : w);
   const plan = [];
-  for (const w of writes) {
+  for (const w of byFile.values()) {
     const current = readLinkOrFile(w.file);
     if (current === w.after) { plan.push({ file: w.file, content: w.before }); continue; }
     // The file this write created was deleted since: nothing of it is left to undo.
@@ -1340,13 +1391,16 @@ export function undo(db, { id, last, batch } = {}) {
     AND changeset_id IN (SELECT id FROM changesets WHERE batch = ?)`).run(now, batchRow.batch);
   const ops = new Set(writes.map((w) => w.op));
   const learningId = writes.find((w) => w.learning_id)?.learning_id;
-  if (learningId) {
-    const status = ops.has('create') ? 'reverted' : ops.has('archive') ? 'active' : null;
-    if (status) db.prepare('UPDATE learnings SET status = ?, updated_at = ? WHERE id = ?').run(status, now, learningId);
+  // Each learning of the batch by what was done to it: a skill that absorbed memories is
+  // reverted, and the memories are active again.
+  const opsOf = (id) => new Set(writes.filter((w) => w.learning_id === id).map((w) => w.op));
+  for (const id of new Set(writes.map((w) => w.learning_id).filter(Boolean))) {
+    const status = opsOf(id).has('create') ? 'reverted' : opsOf(id).has('archive') ? 'active' : null;
+    if (status) db.prepare('UPDATE learnings SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
   }
   const l = learningId ? db.prepare('SELECT title, kind FROM learnings WHERE id = ?').get(learningId) : null;
   // Undoing the write that retired no stand-in itself, but one that did: the memories come back.
-  const restored = ops.has('archive') ? [] : restoreRetired(db, { batch: batchRow.batch });
+  const restored = learningId && opsOf(learningId).has('archive') ? [] : restoreRetired(db, { batch: batchRow.batch });
   return { status: 'undone', id: learningId, title: l?.title, kind: l?.kind, op: [...ops].join(','), files: writes.map((w) => w.file), ...(restored.length ? { restored } : {}) };
 }
 
@@ -1390,13 +1444,7 @@ export function forget(db, { match }) {
       batch.write(path.join(archiveDir, `${today()}-${l.id}-${path.basename(l.path)}`), content, { learningId: l.id, op: 'archive' });
       batch.write(l.path, null, { learningId: l.id, op: 'archive' });
     } else if (l.kind === 'memory') {
-      const content = readOrNull(l.path);
-      if (content === null) throw new Error(`file not found: ${l.path}`);
-      batch.write(path.join(archiveDir, `${today()}-${l.id}-${path.basename(l.path)}`), content, { learningId: l.id, op: 'archive' });
-      batch.write(l.path, null, { learningId: l.id, op: 'archive' });
-      const indexFile = path.join(path.dirname(l.path), 'MEMORY.md');
-      const idx = readOrNull(indexFile);
-      if (idx !== null) batch.write(indexFile, withoutIndexLine(idx, path.basename(l.path)), { learningId: l.id, op: 'archive' });
+      archiveMemory(db, batch, l);
     } else {
       const dir = path.dirname(l.path);
       // Support files Ouroboros wrote go with the skill; any other file is the user's.
@@ -1510,7 +1558,7 @@ export function reconcile(db, now = Date.now()) {
  */
 export function removedBefore(db, item, now = Date.now()) {
   if (item.op !== 'create') return null;
-  const probe = `${slug(item.name || item.title || item.prefText || '')} ${item.title || ''} ${item.prefText || ''}`.trim();
+  const probe = `${slug(item.name || item.title || item.factText || '')} ${item.title || ''} ${item.factText || ''}`.trim();
   if (probe.length < 8) return null;
   const project = projectIdFor(item.projectDir);
   const rows = db.prepare(`
@@ -1540,7 +1588,7 @@ export function inventoryText(db, { cwd, memoryDir }) {
   const learnedSkills = db.prepare("SELECT COUNT(*) n FROM learnings WHERE kind = 'skill' AND status = 'active' AND origin_session IS NOT 'native'").get().n;
   const route = routeFor(settings, cwd);
   const skills = skillsInScope({ projectDir: cwd }, settings);
-  out.push('', `## Skills (${learnedSkills}/${settings.limits.learnedSkills} learned)${route ? ` — project skills route to ${route.skillsDir}` : ''}`);
+  out.push('', `## Skills (${learnedSkills} learned)${route ? ` — project skills route to ${route.skillsDir}` : ''}`);
   out.push(...(skills.length ? skills.map((s) => `- ${s.name}${s.origin === 'ouroboros' ? ' [learned]' : ''}: ${String(s.description).slice(0, 160)}`) : ['(none)']));
   return out.join('\n');
 }

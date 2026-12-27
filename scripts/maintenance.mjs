@@ -1,6 +1,6 @@
 // Daily upkeep, run by the worker (`--maintain`), started from SessionStart at most
-// once a day: archive learnings nobody uses, and trim any area whose budget is past
-// `consolidateAt`. Everything goes through the curator, so it is undoable. Last, when the
+// once a day: archive learnings nobody uses, and trim a memory index past
+// `consolidateAt` of its budget. Everything goes through the curator, so it is undoable. Last, when the
 // option is on, it compares the files of one project (set-review.mjs), which writes nothing.
 import path from 'node:path';
 import { options } from './config.mjs';
@@ -95,13 +95,7 @@ export async function consolidate(db, settings, opts) {
     report.archived.push(...trimToTarget(db, rows, Math.max(0, rows.length - excess)));
   }
 
-  // Learned skills.
-  const skills = db.prepare("SELECT * FROM learnings WHERE status = 'active' AND kind = 'skill' AND origin_session IS NOT 'native'").all();
-  if (skills.length >= limits.learnedSkills * limits.consolidateAt) {
-    // Kept skills count against the budget but are never the ones trimmed.
-    const kept = skills.filter((s) => s.pinned).length;
-    report.archived.push(...trimToTarget(db, skills.filter((s) => !s.pinned), Math.max(0, Math.floor(limits.learnedSkills * TARGET_RATIO) - kept)));
-  }
+  // Skills have no such limit: one leaves only when nobody uses it (`decay`).
   return report;
 }
 
@@ -148,6 +142,13 @@ export async function refreshSet(db, { region = null, dryRun = false, now = Date
   }
 }
 
+/** Look at one skill whose SKILL.md is too long (split.mjs, §6.9). */
+export async function refreshSplit(db, { dryRun = false, now = Date.now() } = {}) {
+  const { createApi } = await import('../dashboard/api.mjs');
+  const { reviewLargeSkill } = await import('./split.mjs');
+  return reviewLargeSkill(db, createApi(db).knowledge(), { dryRun, now });
+}
+
 /** Take the run if none started in the last MIN_INTERVAL (atomic: a single statement). */
 function claimRun(db, now) {
   return db.prepare(`
@@ -190,6 +191,8 @@ export async function maintain(db, { force = false, now = Date.now() } = {}) {
   let map = null;
   try { map = await refreshMap(db); } catch (err) { logError(db, 'maintenance:map', err); }
   const pruned = pruneEvents(db, now);
+  let split = null;
+  try { split = await refreshSplit(db, { now }); } catch (err) { logError(db, 'maintenance:split', err); }
   // Last, since it can take minutes: with the map as it is now.
   let set = null;
   try { set = opts.setReview ? await refreshSet(db, { now }) : null; } catch (err) { logError(db, 'maintenance:set', err); }
@@ -201,5 +204,5 @@ export async function maintain(db, { force = false, now = Date.now() } = {}) {
     ...(cons.archived.length ? [`🧹 archived ${cons.archived.length} to stay within budget: ${cons.archived.slice(0, 5).join('; ')}`] : []),
   ];
   if (lines.length) db.prepare('INSERT INTO notices (ts, session_id, text) VALUES (?, ?, ?)').run(now, 'maintenance', lines.join('\n'));
-  return { status: 'ok', decayed, trimmed: cons.archived, removed: reconciled.removed.map((l) => l.title), restored: reconciled.restored.map((l) => l.title), pruned, tidied, map, set, cost: cons.cost + (tidied?.cost || 0) + (map?.cost || 0) + (set?.cost || 0) };
+  return { status: 'ok', decayed, trimmed: cons.archived, removed: reconciled.removed.map((l) => l.title), restored: reconciled.restored.map((l) => l.title), pruned, tidied, map, split, set, cost: cons.cost + (tidied?.cost || 0) + (map?.cost || 0) + (split?.cost || 0) + (set?.cost || 0) };
 }

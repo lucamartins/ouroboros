@@ -13,7 +13,7 @@ import { getMeta, monthForkSpend, monthSetSpend, monthSpend, monthStart } from '
 import { actsThroughIndex, mapRunning, setRunning } from '../scripts/maintenance.mjs';
 import { loadSettings } from '../scripts/settings.mjs';
 import { storedOptions } from '../scripts/config.mjs';
-import { listInstructionFiles, listMemories, listPluginSkills, listSkills } from '../scripts/inventory.mjs';
+import { listInstructionFiles, listMemories, listPluginSkills, listSkills, skillListing } from '../scripts/inventory.mjs';
 import { claudeDir, dataDir, home, memoryDirFor, normalize, ouroborosDir, projectDirName, projectKey, repoRoot } from '../scripts/paths.mjs';
 import { inboxCounts, sessionContext } from '../scripts/hook.mjs';
 import { inboxEntries } from '../scripts/inbox.mjs';
@@ -314,7 +314,7 @@ function listOf(db, { select, from, where = [], args = [], order, limit, offset 
   return { rows, total };
 }
 
-const GROUP_LABEL = { 'new:memory': 'New memories', 'new:skill': 'New skills', 'new:preference': 'New preferences', findings: 'Found comparing the files', fixes: 'Suggested fixes' };
+const GROUP_LABEL = { 'new:memory': 'New memories', 'new:skill': 'New skills', 'new:rule': 'New rules', 'new:preference': 'New preferences', findings: 'Found reading the files', fixes: 'Suggested fixes' };
 
 export function createApi(db) {
   // ---------- projects ----------
@@ -1401,12 +1401,12 @@ export function createApi(db) {
         project: m.project, project_name: projects().nameOf(m.project), lines: m.lines, chars: m.chars,
         lineLimit: MEMORY_INDEX_LINE_LIMIT, byteLimit: MEMORY_INDEX_BYTE_LIMIT,
       }));
-      // What one session loads: the personal skills plus its own project's (a worktree is its
+      // What one session loads: the plugins' and personal skills plus its own project's (a worktree is its
       // repository, and two checkouts of one repository list a skill once). The meter shows the
       // largest such listing, not the sum over every project, which no session ever loads.
       const idx = projects();
       const listed = listSkills(cwds).filter((s) => !s.userOnly);
-      const cost = (s) => Math.min(s.descriptionChars, 1536) + s.name.length + 4;
+      const size = (list) => skillListing(list).chars;
       const personal = listed.filter((s) => s.scope === 'personal');
       const byProject = new Map();
       for (const s of listed.filter((x) => x.scope !== 'personal')) {
@@ -1418,20 +1418,17 @@ export function createApi(db) {
       let listingProject = null;
       for (const [pid, own] of byProject) {
         const all = [...personal, ...[...own.values()].filter((s) => !personal.some((x) => x.name === s.name))];
-        if (all.reduce((n, s) => n + cost(s), 0) > skills.reduce((n, s) => n + cost(s), 0)) { skills = all; listingProject = idx.byId.get(pid)?.name || null; }
+        if (size(all) > size(skills)) { skills = all; listingProject = idx.byId.get(pid)?.name || null; }
       }
-      const listingChars = skills.reduce((n, s) => n + cost(s), 0);
       const queue = db.prepare('SELECT COALESCE(queue_state, \'none\') state, COUNT(*) n FROM sessions GROUP BY queue_state').all();
       const capture = db.prepare("SELECT MAX(ts) last, SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) day FROM events").get(Date.now() - DAY);
       const settings = loadSettings();
-      const learnedSkills = db.prepare("SELECT COUNT(*) n FROM learnings WHERE kind = 'skill' AND status = 'active' AND origin_session IS NOT 'native'").get().n;
       return {
         budgets: {
-          learnedSkills: { used: learnedSkills, limit: settings.limits.learnedSkills },
           memoryIndexLines: settings.limits.memoryIndexLines,
         },
         indexes,
-        skillListing: { skills: skills.length, chars: listingChars, tokens: Math.round(listingChars / 4), project: listingProject },
+        skillListing: { ...skillListing([...skills, ...listPluginSkills()]), project: listingProject },
         queue,
         capture: { lastEventAt: capture.last, eventsLast24h: capture.day || 0 },
         options,

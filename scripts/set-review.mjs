@@ -237,7 +237,7 @@ export function cleanFinding(raw, files, cwd) {
   const textOf = new Map(files.map((f) => [f.file, squash(f.text)]));
   const evidence = (Array.isArray(raw?.evidence) ? raw.evidence : []).map((e) => ({ file: known.get(normalize(path.resolve(String(e?.file || '')))), quote: String(e?.quote || '').trim().slice(0, 600) }))
     .filter((e) => e.file && squash(e.quote).length >= 8 && textOf.get(e.file).includes(squash(e.quote)));
-  if (!FINDING_TYPES[raw?.type] || !oneLine(raw.title, 1) || !oneLine(raw.harm, 1) || !evidence.length) return null;
+  if (!FINDING_TYPES[raw?.type] || raw.type === 'split' || !oneLine(raw.title, 1) || !oneLine(raw.harm, 1) || !evidence.length) return null;
   const f = {
     type: raw.type, title: oneLine(raw.title, 250), harm: oneLine(raw.harm, 1200), checked: oneLine(raw.checked, 800) || null, evidence,
     owner: raw.decide === 'user', ...cleanChanges(raw.change, known, cwd), confidence: Math.min(1, Math.max(0, Number(raw.confidence) || 0.6)),

@@ -7,7 +7,6 @@ export const DEFAULT_SETTINGS = {
   routing: [],
   limits: {
     memoryIndexLines: 150,
-    learnedSkills: 30,
     skillDescriptionChars: 250,
     consolidateAt: 0.8,
   },

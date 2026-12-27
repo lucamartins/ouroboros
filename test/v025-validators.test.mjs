@@ -307,13 +307,13 @@ test('two files with the same name archived on the same day do not overwrite eac
 test('two rule files with the same name archived on the same day do not overwrite each other', () => {
   const ids = [];
   for (const text of ['Sign every release tag', 'Announce every release in the channel']) {
-    const [r] = curator.apply(db, { cwd: projA, items: [{ kind: 'preference', topic: 'releases', title: text, text, paths: ['CHANGELOG.md'] }] }, { actor: 'manual' });
+    const [r] = curator.apply(db, { cwd: projA, items: [{ kind: 'rule', topic: 'releases', title: text, text, paths: ['CHANGELOG.md'] }] }, { actor: 'manual' });
     assert.equal(r.status, 'created', r.reason);
-    assert.equal(path.basename(r.path), 'learned-releases.md');
+    assert.equal(path.basename(r.path), 'releases.md');
     assert.equal(curator.forget(db, { match: r.id }).status, 'archived');
     ids.push(r.id);
   }
-  const archived = fs.readdirSync(path.join(process.env.OUROBOROS_HOME, 'archive')).filter((f) => f.endsWith('learned-releases.md'));
-  assert.equal(archived.length, 2, 'the second archive of learned-releases.md kept the first');
+  const archived = fs.readdirSync(path.join(process.env.OUROBOROS_HOME, 'archive')).filter((f) => f.endsWith('-releases.md'));
+  assert.equal(archived.length, 2, 'the second archive of releases.md kept the first');
   assert.ok(ids.every((id) => archived.some((f) => f.includes(id))));
 });

@@ -219,8 +219,8 @@ async function sessionsEval({ model, runs = 2, only = null }) {
       const why = [];
       if (e.max !== undefined && items.length > e.max) why.push(`proposed ${items.length}: ${items.map((it) => it.title).join('; ').slice(0, 120)}`);
       for (const s of e.some || []) {
-        const hit = items.find((it) => new RegExp(s.match, 'i').test(textOf(it)) && (!s.kind || it.kind === s.kind) && (!s.refines || it.refines === s.refines));
-        if (!hit) why.push(`no item /${s.match}/${s.kind ? ` as ${s.kind}` : ''}${s.refines ? ` refining ${s.refines}` : ''}`);
+        const hit = items.find((it) => new RegExp(s.match, 'i').test(textOf(it)) && (!s.kind || s.kind.split('|').includes(it.kind)) && (!s.scope || it.scope === s.scope) && (!s.refines || it.refines === s.refines));
+        if (!hit) why.push(`no item /${s.match}/${s.kind ? ` as ${s.scope ? `${s.scope} ` : ''}${s.kind}` : ''}${s.refines ? ` refining ${s.refines}` : ''} (${items.map((it) => `${it.scope || ''} ${it.kind} ${it.name || it.topic || it.title}`.trim()).join('; ') || 'nothing proposed'})`);
       }
       for (const n of e.none || []) {
         const hit = items.find((it) => new RegExp(n, 'i').test(textOf(it)));

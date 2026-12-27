@@ -1,7 +1,6 @@
 // Where a learning belongs: one order of destinations for every path that saves
 // anything (the `learn` skill, the end-of-session reviewer, the screen), and the code
-// that backs it: the owners a topic already has, and the home of a preference that is
-// valid on every project but only matters for one topic or one kind of file.
+// that backs it: the owners a topic already has, and the names of learned skills and rules.
 import path from 'node:path';
 import { buildIndex, ownersMap, tokenize } from './knowledge.mjs';
 import { claudeDir } from './paths.mjs';
@@ -12,9 +11,9 @@ import { claudeDir } from './paths.mjs';
  */
 export const DESTINATIONS = [
   { id: 'owner', text: 'A skill, rule file or CLAUDE.md that already owns the topic: add to it or correct it (a patch). Never a second copy next to an owner.' },
-  { id: 'memory', text: 'A fact that only holds in one project: a project memory (kind "memory").' },
-  { id: 'preference-paths', text: 'A preference or fact valid on every project that only matters when working on certain files (a language, a file type): kind "preference" with "topic" and "paths" (globs such as "**/*.py"). It loads only with those files.' },
-  { id: 'preference-topic', text: 'A preference or fact valid on every project that only matters for one topic (commits, code review, testing, a tool): kind "preference" with "topic". It loads only when the topic comes up.' },
+  { id: 'rule', text: 'Something valid on every project that only matters when working on certain files (a language, a file type): kind "rule" with "topic", "paths" (globs such as "**/*.py") and "text". It loads only with those files.' },
+  { id: 'skill', text: 'Anything with a topic a task can bring up (a tool, a kind of task, an area of a project): kind "skill", for procedures, preferences and facts alike. It loads only when the topic comes up. "scope" is "global" when it holds on every project, else "project". "name" is the topic, broad enough to grow ("commits", "code-review", "staging-deploy"), never the single lesson; "description" says when to load it. A procedure goes in "body"; one preference or fact valid on every project goes in "text", as one sentence. In one project a skill needs a procedure or several facts of its topic.' },
+  { id: 'memory', text: 'A fact that only holds in one project and stands alone: a project memory (kind "memory"). When memories of one topic add up, they become a skill.' },
   { id: 'global', text: 'Who the user is or how they work, relevant in EVERY session whatever the task (language of answers, OS and shell, how much to ask before acting): kind "global", an addition to the global CLAUDE.md, which costs context in every session and waits for the user\'s approval unless the autonomy setting is "full". Use it only when no narrower destination fits.' },
 ];
 
@@ -88,13 +87,17 @@ export function cleanPaths(paths) {
     .map((p) => String(p).trim()).filter((p) => p && p.length <= 120 && !/[\r\n"]/.test(p)).slice(0, 8);
 }
 
-/**
- * The file a preference lives in: a user rule scoped to `paths` when it has them
- * (loaded only with matching files), else a personal skill for its topic that only the
- * model invokes (loaded only when the topic comes up).
- */
-export function preferenceHome(topicSlug, paths) {
-  return cleanPaths(paths).length
-    ? { home: 'rules', file: path.join(userRulesDir(), `learned-${topicSlug}.md`) }
-    : { home: 'skill', name: `learned-prefs-${topicSlug}`, file: path.join(claudeDir(), 'skills', `learned-prefs-${topicSlug}`, 'SKILL.md') };
+/** The user rule of a topic: loaded only with the files its `paths` name. */
+export function ruleFile(topicSlug) {
+  return path.join(userRulesDir(), `${topicSlug}.md`);
+}
+
+/** A name without the prefix learned skills and rules had until v0.33 ("learned-", "learned-prefs-"). */
+export function plainName(name) {
+  return String(name || '').replace(/^learned-(?:prefs-)?(?=.)/, '');
+}
+
+/** The skill of that name in a list, or the one that had it before the prefix was dropped. */
+export function findByName(skills, name) {
+  return skills.find((s) => s.name === name) || skills.find((s) => plainName(s.name) === plainName(name)) || null;
 }

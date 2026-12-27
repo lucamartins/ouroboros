@@ -81,7 +81,7 @@ export function inboxEntries(db, { project } = {}) {
     SELECT c.*, s.started_at session_started_at FROM candidates c LEFT JOIN sessions s ON s.id = c.session_id
     WHERE c.outcome = 'suggested' ORDER BY COALESCE(s.started_at, c.ts), c.id`).all().filter(mine)
     .map((c) => ({ key: `sg:${c.id}`, type: 'suggestion', title: c.title, project: c.project, cwd: c.cwd, at: started(c) }));
-  const findings = waitingFindings(db).filter((f) => !key || f.projects.includes(key))
+  const findings = waitingFindings(db).filter((f) => !key || !f.projects.length || f.projects.includes(key))
     .map((f) => ({ key: `fd:${f.id}`, type: 'finding', title: f.title, kind: f.type, files: [...new Set(f.evidence.map((e) => e.file))], project: f.project, cwd: f.cwd, at: f.created_at }));
   const byTime = (a, b) => a.at - b.at;
   return [...conflicts.sort(byTime), ...changes.sort(byTime), ...items.sort(byTime), ...findings, ...suggestions.sort(byTime)];
@@ -282,7 +282,7 @@ function waitedBecause({ corrects, file, kind, confidence, autonomy, backfill, u
 /** A learning the editor or the knowledge check could not handle waits for that reason, whatever the autonomy. */
 function unhandledReason(note, item = {}) {
   const n = String(note || '').trim();
-  const separate = `approving saves it as a separate ${item.kind === 'skill' ? 'skill' : item.kind === 'preference' ? 'preference' : 'memory'}, not in that file`;
+  const separate = `approving saves it as a separate ${item.kind === 'skill' ? 'skill' : item.kind === 'rule' ? 'rule' : 'memory'}, not in that file`;
   // A route whose owner could not be resolved (evaluate: "the knowledge check sent it to X, ...").
   const owner = /^the knowledge check sent it to (.+?), (?:which is not a file|.*nothing was created, you decide)/i.exec(n);
   if (owner) return `its topic has an owner Ouroboros could not pick (the knowledge check named ${owner[1]}), so nothing was created and you decide; ${separate}`;
@@ -396,7 +396,8 @@ export function showEntry(db, key, { project } = {}) {
   const item = p.item || {};
   const projectDir = item.project_dir || item.projectDir || c.cwd;
   const lands = item.op === 'patch' && item.target ? `${shortPath(item.target)} — ${describeFile(item.target)}`
-    : item.kind === 'preference' ? `a preference about "${item.topic || ''}"${item.paths?.length ? ` (loaded with ${[].concat(item.paths).join(', ')})` : ' (loaded when the topic comes up)'}`
+    : item.kind === 'rule' || (item.kind === 'preference' && item.paths?.length) ? `a rule about "${item.topic || ''}" (loaded with ${[].concat(item.paths || []).join(', ')})`
+    : item.kind === 'preference' ? `a skill about "${item.topic || ''}" (loaded when the topic comes up)`
       : item.kind === 'skill' ? `a new ${item.scope === 'global' ? 'global ' : ''}skill${item.name ? ` "${item.name}"` : ''}${item.scope === 'global' ? '' : ` of project ${path.basename(projectDir || '')}`}`
       : `a new ${item.memory_type ? `${item.memory_type} ` : ''}memory of project ${path.basename(projectDir || '')} (${shortPath(memoryDirFor({ cwd: projectDir }))})`;
   const standIns = [p.interim, ...(Array.isArray(p.interims) ? p.interims : [])].filter(Boolean)
@@ -406,6 +407,7 @@ export function showEntry(db, key, { project } = {}) {
     `title: ${item.title || c.title}`,
     item.description ? `description: ${item.description}` : null,
     item.body ? `\n${item.body}` : null,
+    item.absorbs?.length ? `archives, now covered by it: ${[].concat(item.absorbs).map((f) => path.basename(String(f))).join(', ')}` : null,
     item.append !== undefined ? `adds under "${item.section || '(end)'}":\n${item.append}` : null,
     item.old !== undefined ? `replaces:\n${item.old}\nwith:\n${item.new ?? ''}` : null,
   ].filter((l) => l !== null);
@@ -431,20 +433,21 @@ function showFinding(db, key, id, pos) {
   if (!f || f.status !== 'waiting') return { status: 'not_found', reason: 'no finding waiting with that id' };
   const fit = f.changes.length ? fitChanges(f.changes) : null;
   const text = [
-    `${pos}${key} · Finding of the weekly comparison · ${FINDING_TYPES[f.type] || f.type}`,
+    `${pos}${key} · ${f.type === 'split' ? 'Finding' : 'Finding of the weekly comparison'} · ${FINDING_TYPES[f.type] || f.type}`,
     `Finding: ${f.title}`,
     `Goes wrong today: ${f.harm}`,
-    `Who decides: ${f.owner_decides ? 'you: the files cannot settle it' : 'checked by two readings, and nothing changes without you'}`,
+    `Who decides: ${f.type === 'split' ? 'you: the sections are moved word for word by code; what to weigh is whether most sessions can do without them' : f.owner_decides ? 'you: the files cannot settle it' : 'checked by two readings, and nothing changes without you'}`,
     '',
-    'What the files say:',
-    ...f.evidence.flatMap((e) => [`- ${shortPath(e.file)} — ${describeFile(e.file)}`, `  "${oneLine(e.quote, 600)}"`]),
-    f.checked ? `Checked: ${oneLine(f.checked, 800)}` : null,
+    f.type === 'split' ? 'Sections that move:' : 'What the files say:',
+    ...(f.type === 'split' ? f.changes.map((c) => `- ${c.move} → ${c.to}`) : []),
+    ...(f.type === 'split' ? [] : f.evidence).flatMap((e) => [`- ${shortPath(e.file)} — ${describeFile(e.file)}`, `  "${oneLine(e.quote, 600)}"`]),
+    f.checked ? `${f.type === 'split' ? 'Why these' : 'Checked'}: ${oneLine(f.checked, 1500)}` : null,
     f.note ? `Second reading: ${oneLine(f.note, 800)}` : null,
     f.elsewhere.length ? `Also says the old thing, not changed by approving: ${f.elsewhere.map(shortPath).join(', ')}` : null,
     '',
     !fit ? 'No exact change is proposed: it takes a rewrite. Edit the files, then mark it done.'
       : fit.error ? `The proposed change no longer fits: ${fit.error}`
-        : fit.files.map((x) => `Diff of ${shortPath(x.file)}:\n${unifiedDiff(x.before, x.after)}`).join('\n\n'),
+        : fit.files.map((x) => `Diff of ${shortPath(x.file)}:\n${unifiedDiff(x.before ?? '', x.after)}`).join('\n\n'),
   ].filter((l) => l !== null);
   return { status: 'ok', key, type: 'finding', changes: f.changes, text: text.join('\n') };
 }
@@ -622,7 +625,7 @@ export function previewEdit(db, key, { edits, item, replace = false } = {}) {
     if (getFinding(db, k.id)?.status !== 'waiting') return { status: 'not_found', reason: 'no finding waiting with that id' };
     const fit = fitChanges(edits);
     if (fit.error) return { status: 'invalid', reason: fit.error };
-    return { status: 'ok', text: fit.files.map((x) => `${x.file}\n${unifiedDiff(x.before, x.after)}`).join('\n\n') };
+    return { status: 'ok', text: fit.files.map((x) => `${x.file}\n${unifiedDiff(x.before ?? '', x.after)}`).join('\n\n') };
   }
   if (k.type === 'it') {
     const c = db.prepare("SELECT * FROM candidates WHERE id = ? AND outcome = 'queued' AND changeset_id IS NULL").get(k.id);

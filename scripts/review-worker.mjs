@@ -7,6 +7,7 @@
 //   node review-worker.mjs --backfill [--learn] [--limit 20] [--days 30] [--dry-run]
 //   node review-worker.mjs --repeats [--days 60] [--limit 100] [--dry-run]
 //   node review-worker.mjs --set-review [<project id>] [--dry-run]
+//   node review-worker.mjs --split [--dry-run]
 //   node review-worker.mjs --drain | --triage-queue | --maintain [--force]
 //   (all accept --data <dir>)
 import { spawn } from 'node:child_process';
@@ -14,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { options } from './config.mjs';
-import { destinationsText } from './router.mjs';
+import { destinationsText, plainName } from './router.mjs';
 import { rubricText } from './rubric.mjs';
 import { isExcluded, significantRecoveries, skipInherited } from './hook.mjs';
 import { logError, monthSpend, openDb, resumableSessions } from './db.mjs';
@@ -159,7 +160,8 @@ export const LEARN_SCHEMA = {
         additionalProperties: false,
         required: ['kind', 'title', 'confidence', 'evidence'],
         properties: {
-          kind: { type: 'string', enum: ['global', 'preference', 'memory', 'skill'] },
+          kind: { type: 'string', enum: ['global', 'rule', 'memory', 'skill'] },
+          name: { type: 'string' },
           topic: { type: 'string' },
           paths: { type: 'array', items: { type: 'string' } },
           scope: { type: 'string', enum: ['global', 'project'] },
@@ -185,10 +187,10 @@ export function learnPrompt({ digest, inventory, part = null, lang = options().l
 1. "corrections": every user turn that pushes back on or redirects something the assistant did, said or assumed (explicit or implicit). Not corrections: new tasks, follow-ups, answers to questions, approvals, first-time standing instructions. Quote briefly with the USER # number.
 
 2. "items": what to save for future sessions (at most 5; an empty list is a good answer). Each item is written as-is, so make it ready to use:
-   - kind "preference": one short preference or fact valid on every project that only matters for one topic or one kind of file. Put it in "text" (one sentence) and name the "topic" in one or two words ("commits", "code review", "python"); add "paths" (globs) when it only matters with certain files.
-   - kind "global": one short fact relevant in every session whatever the task (who the user is, how they work in general, OS/shell facts). Put it in "text" (one sentence); it is proposed as an addition to the user's global CLAUDE.md. Prefer "preference" whenever the fact has a topic.
-   - kind "memory": a fact about this project. memory_type "feedback" (how to work here), "project" (decision, convention) or "reference" (pointer to an external resource). Give "title", a one-line "description", and a "body" with the fact plus "**Why:**" and "**How to apply:**" lines.
-   - kind "skill": a reusable procedure (multi-step workflow, the working path found after errors, an approach the user corrected). scope "global" if it works anywhere, "project" otherwise. Give "title", a "description" of at most 250 characters that says when to use it, and a "body" in Markdown with steps and pitfalls.
+   - kind "skill": what is known about a topic: a procedure (multi-step workflow, the working path found after errors, an approach the user corrected), or a preference or fact valid on every project that matters when the topic comes up. scope "global" if it works anywhere, "project" otherwise. Give "name" (the topic in one to three words, "commits", "code-review"), "title", a "description" of at most 250 characters that says when to use it, and either a "body" in Markdown with steps and pitfalls or, for a single preference or fact, "text" (one sentence).
+   - kind "rule": one short preference or fact valid on every project that only matters with certain files. Put it in "text" (one sentence), name the "topic" in one or two words ("python") and give "paths" (globs).
+   - kind "global": one short fact relevant in every session whatever the task (who the user is, how they work in general, OS/shell facts). Put it in "text" (one sentence); it is proposed as an addition to the user's global CLAUDE.md. Prefer "skill" whenever the fact has a topic.
+   - kind "memory": a fact about this project that stands alone. memory_type "feedback" (how to work here), "project" (decision, convention) or "reference" (pointer to an external resource). Give "title", a one-line "description", and a "body" with the fact plus "**Why:**" and "**How to apply:**" lines.
    - Keep an item only if it passes every rule of the rubric below. Proposing nothing is better than proposing noise; a later knowledge check drops what fails.
    - "refines": when "This session so far" lists an entry this item refines, extends or corrects, its [ref] (for example "lrn_abc" or "c12"); the item then states the whole updated fact, not only the difference.
    - Do not repeat what the inventory already has. If the user had to repeat something the inventory already has, add an item only if it adds information, and set "repeats" to that item's name either way.
@@ -371,7 +373,7 @@ export function recordMiss(db, session, name, reviewId = 0, now = Date.now()) {
   const bare = n.replace(/\.md$/i, '');
   const l = db.prepare(`
     SELECT * FROM learnings WHERE status = 'active' AND (name = ? OR name = ? OR name = ? OR lower(title) = lower(?))
-      AND (project IS NULL OR project = ? OR scope = 'global') ORDER BY updated_at DESC`).get(n, bare, `learned-${bare}`, n, session.project);
+      AND (project IS NULL OR project = ? OR scope = 'global') ORDER BY updated_at DESC`).get(n, bare, plainName(bare), n, session.project);
   return l ? bumpMiss(db, session, l, reviewId, now) : null;
 }
 
@@ -791,6 +793,9 @@ async function main() {
     } else if (args.map) {
       const { refreshMap } = await import('./maintenance.mjs');
       console.log(JSON.stringify(await refreshMap(db, { rebuild: !!args.rebuild })));
+    } else if (args.split) {
+      const { refreshSplit } = await import('./maintenance.mjs');
+      console.log(JSON.stringify(await refreshSplit(db, { dryRun: !!args['dry-run'] }), null, 2));
     } else if (args['set-review']) {
       const { refreshSet } = await import('./maintenance.mjs');
       console.log(JSON.stringify(await refreshSet(db, { region: args['set-review'] === true ? null : args['set-review'], dryRun: !!args['dry-run'] }), null, 2));
