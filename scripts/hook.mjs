@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { options, optionsFromEnvOnly } from './config.mjs';
 import { autoMemoryStatus, classifyPath, dataDir, memoryDirFor, normalize, projectIdFor, repoRoot, skillNameFromPath } from './paths.mjs';
-import { rekeyProjects, retireProfile } from './migrate.mjs';
+import { dropLearnedPrefix, rekeyProjects, retireProfile } from './migrate.mjs';
 import { RUBRIC_SHORT } from './rubric.mjs';
 import { sessionStateText } from './session-state.mjs';
 import { filesOf, mayWrite, reminderText, skillsFor, skillsSeen } from './skill-use.mjs';
@@ -472,8 +472,9 @@ export function inboxCounts(db, project = null) {
   const changes = n(`SELECT COUNT(*) n FROM changesets WHERE ${mine} status IN ('pending', 'stale')`);
   const items = n(`SELECT COUNT(*) n FROM candidates WHERE ${mine} outcome = 'queued' AND changeset_id IS NULL`);
   const fixes = n(`SELECT COUNT(*) n FROM candidates WHERE ${mine} outcome = 'suggested'`);
-  // A finding belongs to a region of the map: the project it was compared as, and those inside it.
-  const findings = db.prepare(`SELECT COUNT(*) n FROM findings WHERE status = 'waiting' ${project ? 'AND EXISTS (SELECT 1 FROM json_each(projects) WHERE value = ?)' : ''}`).get(...args).n;
+  // A finding belongs to a region of the map: the project it was compared as, and those inside it
+  // (none: a large skill that serves every project).
+  const findings = db.prepare(`SELECT COUNT(*) n FROM findings WHERE status = 'waiting' ${project ? "AND (projects = '[]' OR EXISTS (SELECT 1 FROM json_each(projects) WHERE value = ?))" : ''}`).get(...args).n;
   return { conflicts, changes, items, fixes, findings, total: conflicts + changes + items + fixes + findings };
 }
 
@@ -594,6 +595,8 @@ const handlers = {
     } catch (err) {
       dbApi.logError(db, 'migrate:profile', err);
     }
+    // v0.34: learned skills and rules are named after their topic, without "learned-".
+    try { dropLearnedPrefix(db, now); } catch (err) { dbApi.logError(db, 'migrate:names', err); }
     // Daily upkeep (archive unused learnings, trim full budgets, retry what waits). The
     // worker claims the run itself (`maintain`): until v0.22 this hook wrote the time
     // first, the worker then read "ran a moment ago" and left, and upkeep never ran.

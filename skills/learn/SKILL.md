@@ -44,15 +44,15 @@ Pick the **first** destination that fits:
 
 <!-- destinations:start (generated from scripts/router.mjs; test/router.test.mjs keeps it in sync) -->
 1. A skill, rule file or CLAUDE.md that already owns the topic: add to it or correct it (a patch). Never a second copy next to an owner.
-2. A fact that only holds in one project: a project memory (kind "memory").
-3. A preference or fact valid on every project that only matters when working on certain files (a language, a file type): kind "preference" with "topic" and "paths" (globs such as "**/*.py"). It loads only with those files.
-4. A preference or fact valid on every project that only matters for one topic (commits, code review, testing, a tool): kind "preference" with "topic". It loads only when the topic comes up.
+2. Something valid on every project that only matters when working on certain files (a language, a file type): kind "rule" with "topic", "paths" (globs such as "**/*.py") and "text". It loads only with those files.
+3. Anything with a topic a task can bring up (a tool, a kind of task, an area of a project): kind "skill", for procedures, preferences and facts alike. It loads only when the topic comes up. "scope" is "global" when it holds on every project, else "project". "name" is the topic, broad enough to grow ("commits", "code-review", "staging-deploy"), never the single lesson; "description" says when to load it. A procedure goes in "body"; one preference or fact valid on every project goes in "text", as one sentence. In one project a skill needs a procedure or several facts of its topic.
+4. A fact that only holds in one project and stands alone: a project memory (kind "memory"). When memories of one topic add up, they become a skill.
 5. Who the user is or how they work, relevant in EVERY session whatever the task (language of answers, OS and shell, how much to ask before acting): kind "global", an addition to the global CLAUDE.md, which costs context in every session and waits for the user's approval unless the autonomy setting is "full". Use it only when no narrower destination fits.
 <!-- destinations:end -->
 
-A reusable **procedure** (a multi-step workflow, the working path after errors, an approach the user corrected) is a `skill`: `scope` `global` if it works anywhere (`~/.claude/skills/learned-*`), `project` otherwise (the project's skills, routed by `~/.ouroboros/config.json`).
+Most lessons end up in a **skill**: it is the one place that costs a line until its topic comes up. `scope` `global` puts it in `~/.claude/skills/<name>`, `project` in the project's skills (routed by `~/.ouroboros/config.json`). The name often is all Claude sees of a skill, so it says the topic in full and nothing else (`git-commits`, not `learned-…`, `prefs-…` or `commit-scope-fix`). Every skill adds to the listing each session loads: extend an existing one before you create another. When the inventory shows project memories on the topic of a new skill, write what they say into its body and list their paths in `"absorbs"`: they are archived with it, and one undo brings them back.
 
-"Remember that I prefer X" is rarely a line for the global CLAUDE.md: ask what X is about. If a skill or rule owns that topic, patch it; if it only matters here, it is a project memory; if it matters everywhere but only for one topic or kind of file, it is a `preference`; only what matters in every session, whatever the task, is `global`.
+"Remember that I prefer X" is rarely a line for the global CLAUDE.md: ask what X is about. If a skill or rule owns that topic, patch it; if it matters everywhere when a topic comes up, it is a global `skill` with one sentence in `text`; if only with certain files, a `rule`; if it only matters here, it is a project memory; only what matters in every session, whatever the task, is `global`.
 
 Depth a skill needs only sometimes (a decision table, the quirks of one service), or a script you ran by hand and will need again, is a **support file** of that skill: `"op": "write_file"` with a path under `references/`, `templates/`, `scripts/`, `examples/` or `assets/`, named by topic. SKILL.md gets a one-line pointer to it when it has none. To change part of an existing one, patch it.
 
@@ -78,15 +78,17 @@ The file:
   "resolve": ["<optional: ids of open observations (o12) this review settled, saved or not>"],
   "actor": "<manual if the user explicitly asked you to remember or learn this (skips the autonomy setting; CLAUDE.md, rule files and corrections still wait unless it is full); inloop otherwise>",
   "items": [
-    { "op": "create", "kind": "preference", "topic": "code review", "text": "Review comments are phrased as questions, never as orders.", "confidence": 0.8 },
-    { "op": "create", "kind": "preference", "topic": "python", "paths": ["**/*.py"], "text": "Type hints on every public function.", "confidence": 0.8 },
+    { "op": "create", "kind": "skill", "scope": "global", "name": "code-review", "title": "Review comments are questions",
+      "description": "How the user wants code reviewed and review comments written. Use when reviewing a diff or a pull request, or answering a review.",
+      "text": "Review comments are phrased as questions, never as orders.", "confidence": 0.8 },
+    { "op": "create", "kind": "rule", "topic": "python", "paths": ["**/*.py"], "text": "Type hints on every public function.", "confidence": 0.8 },
     { "op": "create", "kind": "global", "section": "<heading of ~/.claude/CLAUDE.md it belongs under>", "text": "Prefers concise answers in Portuguese; files on disk in English.", "confidence": 0.8 },
     { "op": "create", "kind": "memory", "scope": "project", "memory_type": "feedback", "project_dir": "<repo the fact is about>",
       "title": "Merge ready PRs without asking", "description": "When PRs are green and verified, merge them without waiting for approval",
       "body": "…the rule…\n\n**Why:** …\n**How to apply:** …", "confidence": 0.7 },
     { "op": "create", "kind": "skill", "scope": "global", "name": "zip-for-linux-deploy",
       "title": "Build deploy zips for Linux from Windows", "description": "Build a Linux-compatible deploy zip on Windows (Compress-Archive breaks it). Use when packaging an App Service/zip deploy from Windows.",
-      "body": "## Steps\n1. …\n\n## Pitfalls\n- …", "confidence": 0.7 },
+      "body": "## Steps\n1. …\n\n## Pitfalls\n- …", "absorbs": ["<optional: paths of project memories the body now covers>"], "confidence": 0.7 },
     { "op": "patch", "kind": "skill", "target": "<absolute path of the owning SKILL.md>", "section": "<heading or bold topic>", "append": "<the new detail, in that file's style>",
       "title": "<what was learned, one short line>", "why": "<what happened in this session that taught it>" },
     { "op": "write_file", "skill": "<absolute path of the skill's folder>", "file": "references/<topic>.md", "content": "<the whole file>",
@@ -96,7 +98,7 @@ The file:
 }
 ```
 
-Fields: `topic` (preferences: one or two words naming what it is about; preferences on the same topic share one file), `paths` (preferences: globs, only when it matters just for those files), `title` (short; for a patch, what the patch teaches, not the file's name), `why` (one line: what happened in the session that taught it — the user shows it in the dashboard next to the change), `description` (one line; ≤ 250 chars for skills — say *when to use it*), `body` (memories: the fact plus **Why** / **How to apply**; skills: steps and pitfalls), `confidence` 0.3 tentative … 0.9 near-certain, `project_dir` (the repo the item is about; defaults to `cwd`), `memory_dir` (only the auto-memory directory your instructions name; any other directory is ignored and the result says so). Write learnings in the language your Ouroboros session context asks for (English by default), with short human-readable titles.
+Fields: `name` (skills: the topic; when a skill of that name exists, a one-sentence `text` is added to it), `topic` and `paths` (rules: one or two words naming what it is about, and the globs it loads with; rules on the same topic share one file), `title` (short; for a patch, what the patch teaches, not the file's name), `why` (one line: what happened in the session that taught it — the user shows it in the dashboard next to the change), `description` (one line; ≤ 250 chars for skills — say *when to use it*), `body` (memories: the fact plus **Why** / **How to apply**; skills: steps and pitfalls), `confidence` 0.3 tentative … 0.9 near-certain, `project_dir` (the repo the item is about; defaults to `cwd`), `memory_dir` (only the auto-memory directory your instructions name; any other directory is ignored and the result says so). Write learnings in the language your Ouroboros session context asks for (English by default), with short human-readable titles.
 
 ## 5. Handle the results
 

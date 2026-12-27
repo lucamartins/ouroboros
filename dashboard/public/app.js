@@ -719,6 +719,10 @@ function legible(parts) {
 
 /** One edit: unchanged context faint (trimmed), removed struck through, added highlighted. */
 function editDiff(e) {
+  if (e.move !== undefined) {
+    return h('div', { class: 'diff' }, h('span', { class: 'diff-label' }, `${e.move.replace(/^#+\s*/, '')} \u2192 ${e.to} (${fmt.int(e.text.length)} characters, word for word)`),
+      h('ins', {}, e.pointer), disclose('Text that moves', h('pre', { class: 'diff' }, e.text)));
+  }
   if (e.append !== undefined) {
     return h('pre', { class: 'diff' }, h('span', { class: 'diff-label' }, `Added under "${e.section || 'end of file'}"`), h('ins', {}, e.append));
   }
@@ -811,7 +815,7 @@ function fixRow(f) {
       actionButton('Learn it instead', 'restore', f.id, { small: true, variant: 'quiet', title: 'Treat it as a learning after all' })));
 }
 
-/** What the weekly comparison found: what each file says, what goes wrong, and the change to every file. */
+/** What the weekly comparison (or the daily look at large skills) found: what each file says, what goes wrong, and the change to every file. */
 function findingCard(f) {
   const ready = f.files.length > 0;
   return h('article', { class: `item${f.problem ? ' attention' : ''}`, 'data-entry': f.key },
@@ -821,14 +825,14 @@ function findingCard(f) {
       f.yours ? pill('Only you can tell') : null,
       h('span', {}, `${projectName(f)} · ${fmt.datetime(f.created_at)}`)),
     h('div', { class: 'item-body' }, clampText(f.harm)),
-    h('ul', { class: 'quotes', 'aria-label': 'What the files say' }, f.evidence.map((e) => h('li', {},
+    f.kind === 'split' ? null : h('ul', { class: 'quotes', 'aria-label': 'What the files say' }, f.evidence.map((e) => h('li', {},
       h('span', { class: 'path', title: tilde(e.file) }, fileLabel(e.file).dir, fileLabel(e.file).name),
       h('q', {}, e.quote)))),
-    f.checked || f.note ? keyed(disclose('How it was checked', h('div', { class: 'evidence' }, f.checked, f.note ? h('p', {}, h('b', {}, 'Second reading: '), f.note) : null)), `ev:${f.key}`) : null,
+    f.checked || f.note ? keyed(disclose(f.kind === 'split' ? 'Why these sections' : 'How it was checked', h('div', { class: 'evidence' }, f.checked, f.note ? h('p', {}, h('b', {}, 'Second reading: '), f.note) : null)), `ev:${f.key}`) : null,
     f.problem ? h('div', { class: 'callout' }, icon('alert'), h('div', {}, h('b', {}, 'The change no longer fits. '), f.problem))
       : !ready ? h('div', { class: 'callout info' }, icon('info'), 'It takes a rewrite, so no exact change is proposed. Ask Claude for it with /ouroboros:inbox, or make it yourself.') : null,
     f.elsewhere.length ? h('div', { class: 'callout info' }, icon('info'), h('div', {}, h('b', {}, 'Also says the old thing, and is not changed here: '), f.elsewhere.map(tilde).join(', '))) : null,
-    f.files.map((x) => h('div', { class: 'finding-file' }, h('div', { class: 'path', title: tilde(x.file) }, tilde(x.file)), h('div', { class: 'diffs' }, x.edits.map(editDiff)))),
+    f.files.filter((x) => x.edits.length).map((x) => h('div', { class: 'finding-file' }, h('div', { class: 'path', title: tilde(x.file) }, tilde(x.file)), h('div', { class: 'diffs' }, x.edits.map(editDiff)))),
     h('div', { class: 'item-foot' },
       h('div', { class: 'btn-row' },
         ready ? actionButton(f.files.length > 1 ? `Change ${f.files.length} files` : 'Approve change', 'approve', f.key, { variant: 'primary', iconName: 'check' })
@@ -893,7 +897,7 @@ async function renderInbox() {
     h('dt', {}, 'Conflict'), h('dd', {}, 'Contradicts a rule already written, or another learning, and nothing in the project settles which is right. Nothing was written.'),
     h('dt', {}, 'Change to a file'), h('dd', {}, 'Every learning for one file gathered into one edit, shown as a diff. Approving applies it to the current file; Undo in Knowledge reverts it.'),
     h('dt', {}, 'New item'), h('dd', {}, 'A new memory or skill. No existing file owned its topic.'),
-    h('dt', {}, 'Finding'), h('dd', {}, 'Something that only shows when a project\u2019s files are read together: two rules that contradict each other, a copy that will drift, a missing pointer. Approving changes every file it names; one Undo reverts them all.'),
+    h('dt', {}, 'Finding'), h('dd', {}, 'Something that only shows when a project\u2019s files are read together: two rules that contradict each other, a copy that will drift, a missing pointer. Or a large skill with sections most sessions do not need. Approving changes every file it names; one Undo reverts them all.'),
     h('dt', {}, 'Suggested fix'), h('dd', {}, 'A workaround the project could remove with one change. It is not learned; fix it, or learn it anyway.'))), 'inbox:legend');
 
   const strip = data.projects.length > 1 ? h('nav', { class: 'summary-strip', 'aria-label': 'Projects in the inbox' }, data.projects.map((p) =>
@@ -2247,6 +2251,23 @@ function yieldPanel(i, title, note, billed = false) {
     h('p', { class: 'small faint panel-note' }, note));
 }
 
+/** The skill listing of one session against what Claude Code gives it, and who fills it. */
+function listingBudget(l, budgetRow) {
+  const small = l.chars > l.budget200k;
+  const large = l.chars > l.budget1m;
+  const top = l.groups.slice(0, 6);
+  return [
+    budgetRow(l.fixed ? 'Skill listing' : 'Skill listing, 200K context', l.chars, l.budget200k, 'characters'),
+    l.fixed ? null : budgetRow('Skill listing, 1M context', l.chars, l.budget1m, 'characters'),
+    small ? h('div', { class: 'callout' }, icon('alert'), h('div', {},
+      h('b', {}, l.fixed || large ? 'The listing does not fit. ' : 'The listing does not fit a 200K context. '),
+      'Claude Code keeps every skill\u2019s name and drops the descriptions of those used least, so Claude may not open them when it should. Disable plugins you do not use, or raise ', h('code', {}, l.fixed ? 'SLASH_COMMAND_TOOL_CHAR_BUDGET' : 'skillListingBudgetFraction'), ' in settings.json.')) : null,
+    h('ul', { class: 'fills', 'aria-label': 'What fills the listing' }, top.map((g) => h('li', {},
+      h('span', {}, g.plugin ? `Plugin ${g.name}` : g.name), h('span', {}, `${fmt.plural(g.skills, 'skill')} · ${fmt.int(g.chars)} characters`)))),
+    h('p', { class: 'small faint panel-note' }, `${l.skills} skills Claude can invoke in one session: plugins\u2019, your own and ${l.project ? `those of ${l.project}, the largest project` : 'a project\u2019s'}. Built-in and claude.ai skills are not counted.`),
+  ];
+}
+
 async function renderSystem() {
   const [hl, q, c, failedFirst, errorsFirst, v, o, rep] = await settle([
     api('health'), api('quality', { days: state.days }), api('cost', { days: state.days }),
@@ -2254,7 +2275,6 @@ async function renderSystem() {
     api('value', { days: state.days }), api('overview', { days: state.days }), api('repeated', { days: state.days }),
   ]);
   const opts = failed(hl) ? null : hl.options;
-  const LISTING_REF = 2000; // ~1% of a 200K-token context
 
   let status;
   if (failed(hl) || failed(c)) status = sectionError(failed(hl) ? hl : c, 'the status');
@@ -2334,9 +2354,7 @@ async function renderSystem() {
     budgets = h('div', { class: 'grid-2' },
       h('div', { class: 'panel pad' },
         h('h3', {}, 'Always in context'),
-        budgetRow('Skill listing', hl.skillListing.tokens, LISTING_REF, 'tokens'),
-        budgetRow('Learned skills', hl.budgets.learnedSkills.used, hl.budgets.learnedSkills.limit, 'skills'),
-        h('p', { class: 'small faint panel-note' }, `Skill listing: ${hl.skillListing.skills} skills Claude can invoke in one session, personal ones plus ${hl.skillListing.project ? `those of ${hl.skillListing.project}, the largest project` : 'a project’s'} (plugin skills not counted); ~2,000 tokens is 1% of a 200K context. Limits live in ~/.ouroboros/config.json; past 80%, Ouroboros consolidates.`)),
+        listingBudget(hl.skillListing, budgetRow)),
       h('div', { class: 'panel pad' },
         h('h3', {}, 'MEMORY.md indexes'),
         hl.indexes.length ? hl.indexes.map((ix) => budgetRow(ix.project_name || ix.project, ix.lines, hl.budgets.memoryIndexLines, 'lines'))

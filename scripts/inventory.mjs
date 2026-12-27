@@ -358,21 +358,64 @@ export function listPluginSkills() {
     const [plugin, marketplace] = id.split('@');
     const install = (Array.isArray(installs) ? installs : [installs]).find((x) => x?.installPath);
     if (!install) continue;
-    const dir = path.join(pluginRoot(plugin, marketplace, install, marketplaces), 'skills');
-    for (const d of safeList(dir)) {
-      const file = path.join(dir, d.name, 'SKILL.md');
+    // Besides `skills/`, the folders its manifest names: each a skill or a folder of skills.
+    const root = pluginRoot(plugin, marketplace, install, marketplaces);
+    const named = [readJson(path.join(root, '.claude-plugin', 'plugin.json'))?.skills ?? []].flat().filter((p) => typeof p === 'string');
+    const seen = new Set();
+    for (const file of ['skills', ...named].flatMap((p) => {
+      const dir = path.resolve(root, p);
+      return [path.join(dir, 'SKILL.md'), ...safeList(dir).map((d) => path.join(dir, d.name, 'SKILL.md'))];
+    })) {
+      if (seen.has(normalize(file))) continue;
+      seen.add(normalize(file));
       const text = safeRead(file);
       if (text === null) continue;
       const { data } = parseFrontmatter(text);
       const description = [data.description, data.when_to_use].filter(Boolean).join(' ');
       out.push({
-        scope: 'plugin', plugin, project: null, name: `${plugin}:${data.name || d.name}`, file, description,
+        scope: 'plugin', plugin, project: null, name: `${plugin}:${data.name || path.basename(path.dirname(file))}`, file, description,
         descriptionChars: description.length, userOnly: String(data['disable-model-invocation']) === 'true',
         origin: null, chars: text.length, mtime: safeStat(file)?.mtimeMs ?? null,
       });
     }
   }
   return out;
+}
+
+/** Characters of a skill's description Claude Code puts in the listing at most. */
+const LISTED_DESCRIPTION_CHARS = 1536;
+
+/**
+ * What the listing of skills costs a session, against what Claude Code gives it: 1% of the
+ * context window (`skillListingBudgetFraction`), or a fixed number of characters
+ * (`SLASH_COMMAND_TOOL_CHAR_BUDGET`). Past it every name stays, but the descriptions of the
+ * skills used least are dropped, and Claude has only the name to go by. `skills` are those of
+ * one session. Built-in skills and those of claude.ai are not in any folder, so the real
+ * listing is larger.
+ */
+export function skillListing(skills) {
+  const settings = readJson(path.join(claudeDir(), 'settings.json')) || {};
+  const overrides = settings.skillOverrides || {};
+  const max = Number(settings.skillListingMaxDescChars) || LISTED_DESCRIPTION_CHARS;
+  const groups = new Map();
+  let chars = 0;
+  let count = 0;
+  for (const s of skills) {
+    const shown = s.scope === 'plugin' ? 'on' : overrides[s.name];
+    if (s.userOnly || shown === 'off' || shown === 'user-invocable-only') continue;
+    const cost = (shown === 'name-only' ? 0 : Math.min(s.descriptionChars, max)) + s.name.length + 4;
+    const name = s.scope === 'plugin' ? s.plugin : s.scope === 'personal' ? 'Your own skills' : 'Project skills';
+    const g = groups.get(name) || { name, plugin: s.scope === 'plugin', skills: 0, chars: 0 };
+    g.skills++;
+    g.chars += cost;
+    groups.set(name, g);
+    chars += cost;
+    count++;
+  }
+  const fixed = Number(settings.env?.SLASH_COMMAND_TOOL_CHAR_BUDGET ?? process.env.SLASH_COMMAND_TOOL_CHAR_BUDGET) || null;
+  const fraction = Number(settings.skillListingBudgetFraction) || 0.01;
+  const budget = (tokens) => fixed || Math.round(tokens * 4 * fraction);
+  return { skills: count, chars, tokens: Math.round(chars / 4), fixed: !!fixed, budget200k: budget(200_000), budget1m: budget(1_000_000), groups: [...groups.values()].sort((a, b) => b.chars - a.chars) };
 }
 
 export function listInstructionFiles(cwds = []) {

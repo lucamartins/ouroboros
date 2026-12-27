@@ -26,7 +26,7 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/inbox.mjs" <command> --data "$
 
 Run `list` (add `--project "<current working directory>"` when `$ARGUMENTS` says "this project", and pass the same flag to every `show`; start at the given key when `$ARGUMENTS` is one). Tell the user in one or two lines how many entries wait and of which kinds, then start with the first. They can stop at any time; what is left keeps waiting.
 
-Keys: `cf:` a conflict with a written rule, `cs:` a change to an existing file (one per file, possibly several learnings), `it:` a new memory or skill, `fd:` a finding from reading a project's files together (it may change several files at once), `sg:` a fix the project could make once instead of learning a workaround.
+Keys: `cf:` a conflict with a written rule, `cs:` a change to an existing file (one per file, possibly several learnings), `it:` a new memory or skill, `fd:` a finding from reading a project's files together (it may change several files at once) or a large skill with sections that could move to `references/`, `sg:` a fix the project could make once instead of learning a workaround.
 
 ## 2. One entry at a time
 
@@ -52,6 +52,8 @@ Each field is one short line with one kind of information: what it teaches never
 **The diff.** Copy the diff lines that `show` (or `preview`) printed, unchanged, into a plain code block; drop only the `@@ line N @@` headers. Never retype, shorten or summarize them, never add your own `...` or `(...)`, and never write a diff by hand: a hand-made fragment is what makes a diff unreadable. The first time a diff appears, give its legend in one line: `+` a line added, `-` a line removed, `~` a line changed inside it, with `{+…+}` the words added and `[-…-]` the words removed; `…` marks unchanged text left out. For a new item, show the text it would save instead.
 
 **A finding (`fd:`)** has no session behind it: two files were compared. Replace `Teaches` and `Came from` with `**Goes wrong today:**` (the harm) and `**The files say:**` (one line per quote, with the file's short name), and show one diff per file, each under its path. Your own check matters most here: open every file it names and look for the rule elsewhere, and check the code when the finding relies on it. When the card says "Who decides: you", the question is which side is right: say what each choice would change. When it proposes no exact change, compose one with the user and save it with `edit`, or do it as normal work and run `done`. When the card lists files that also say the old thing (docs, comments in code), approving does not touch them: offer to correct them afterwards as normal work.
+
+**A large skill (`fd:`, "Large skill")** proposes no new text: code moves the sections word for word and leaves the pointers. Show which sections go where, with the pointer of each, instead of the whole diff. Your check is one question per section: would a session doing the usual task go wrong without it? A warning, a confirmation or a step of the usual path stays; drop it from the list with `edit`.
 
 ## 3. Ask
 
@@ -101,7 +103,7 @@ The file:
 - `cf:` (conflict, "new rule") — `edits` correct the contradicted text in the file the conflict names; replace the old rule rather than adding a second one next to it, so the file never contradicts itself.
 - `it:` (new item) — `{ "item": { "title": "…", "description": "…", "body": "…" } }` overrides those fields; `"replace": true` with a full item (as in the `learn` skill) changes its kind or target, e.g. to patch an owning skill instead of creating a memory.
 
-- `fd:` (finding) — `edits` replace the proposed ones entirely, and each names its `file`: `{ "file": "<absolute path>", "old": "…", "new": "…" }`, `{ "file": …, "section": "…", "append": "…" }`, or `{ "file": …, "description": "<the whole new description>" }`. All files are written together or none is.
+- `fd:` (finding) — `edits` replace the proposed ones entirely, and each names its `file`: `{ "file": "<absolute path>", "old": "…", "new": "…" }`, `{ "file": …, "section": "…", "append": "…" }`, `{ "file": …, "description": "<the whole new description>" }`, or, for a large skill, `{ "file": "<its SKILL.md>", "move": "<heading line>", "to": "references/<topic>.md", "pointer": "<one line: when to read it>" }` per section that moves. All files are written together or none is.
 
 Write edits in the target file's language and style (English for anything Ouroboros saves unless the file says otherwise). Never put secrets in them.
 

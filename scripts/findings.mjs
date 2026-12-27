@@ -9,6 +9,7 @@ import { writeTexts } from './curator.mjs';
 import { parseFrontmatter } from './inventory.mjs';
 import { inInstalledPlugin, knowledgeKind, PATCHABLE } from './knowledge.mjs';
 import { normalize, readKnowledgeFile } from './paths.mjs';
+import { moveSections } from './sections.mjs';
 
 /** Turning a copied section into a pointer removes more than a correction does; the user sees the whole diff first. */
 const MAX_REMOVED = MAX_REMOVED_CHARS * 5;
@@ -19,6 +20,7 @@ export const FINDING_TYPES = {
   missing_pointer: 'Missing pointer',
   trigger: 'Description',
   structure: 'Structure',
+  split: 'Large skill',
 };
 
 const parse = (s, fallback) => { try { return JSON.parse(s) ?? fallback; } catch { return fallback; } };
@@ -39,7 +41,9 @@ export function waitingFindings(db) {
 
 /**
  * The changes against the files as they are now: [{ file, before, after, description }], one per
- * file, or { error }. All or nothing: half of a contradiction corrected is still one.
+ * file, or { error }. All or nothing: half of a contradiction corrected is still one. A change
+ * may also move a section of a SKILL.md to a reference file ({ file, move, to, pointer }, see
+ * sections.mjs): that file comes right after its skill, with `support` and maybe no `before`.
  */
 export function fitChanges(changes) {
   if (!Array.isArray(changes) || !changes.length) return { error: 'no change was proposed' };
@@ -57,9 +61,22 @@ export function fitChanges(changes) {
     if (!PATCHABLE.has(knowledgeKind(file)) || inInstalledPlugin(file)) return { error: `${name} is not a knowledge file Ouroboros may change` };
     const before = readKnowledgeFile(file);
     if (before === null) return { error: `${name} no longer exists` };
-    const { after, applied, rejected } = applyEdits(before, edits, { maxRemoved: MAX_REMOVED });
-    if (rejected.length || !applied.length) return { error: `${name}: ${rejected.map((r) => r.reason).join('; ') || 'nothing to apply'}` };
-    files.push({ file, before, after, edits: applied, description: applied.findLast((e) => e.description !== undefined)?.description });
+    const moves = edits.filter((e) => e.move !== undefined);
+    const { after, applied, rejected } = applyEdits(before, edits.filter((e) => e.move === undefined), { maxRemoved: MAX_REMOVED });
+    if (rejected.length || (!applied.length && !moves.length)) return { error: `${name}: ${rejected.map((r) => r.reason).join('; ') || 'nothing to apply'}` };
+    const description = applied.findLast((e) => e.description !== undefined)?.description;
+    if (!moves.length) { files.push({ file, before, after, edits: applied, description }); continue; }
+    if (name.toLowerCase() !== 'skill.md') return { error: `${name}: only a SKILL.md has sections to move` };
+    const split = moveSections(after, moves);
+    if (split.error) return { error: `${name}: ${split.error}` };
+    files.push({ file, before, after: split.after, edits: [...applied, ...split.parts.map((p) => ({ move: p.heading, to: p.to, pointer: p.pointer, text: p.text }))], description });
+    for (const [to, text] of split.moved) {
+      const target = path.join(path.dirname(file), ...to.split('/'));
+      if (byFile.has(normalize(target))) return { error: `${to} is both edited and moved into` };
+      const was = readKnowledgeFile(target);
+      const eol = text.includes('\r\n') ? '\r\n' : '\n';
+      files.push({ file: target, before: was, after: `${was?.trim() ? `${was.trimEnd()}${eol}${eol}` : ''}${text}${eol}`, edits: [], support: true });
+    }
   }
   return { files };
 }
@@ -77,7 +94,7 @@ export function applyFinding(db, id, { changes } = {}) {
   const fit = fitChanges(changes || f.changes);
   if (fit.error) return changes ? { status: 'invalid', reason: fit.error } : { status: 'stale', reason: `the change no longer fits (${fit.error}): edit it in /ouroboros:inbox, or reject it` };
   const r = writeTexts(db, {
-    files: fit.files.map(({ file, before, after, description }) => ({ file, after, expectBefore: before, description })),
+    files: fit.files.map(({ file, before, after, description, support }) => ({ file, after, expectBefore: before, description, support })),
     title: f.title, why: [f.harm, f.checked ? `Checked: ${f.checked}` : null].filter(Boolean).join('\n'), confidence: 0.9, trigger: 'set', actor: 'manual',
   });
   if (r.status !== 'patched') return r;

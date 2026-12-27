@@ -26,7 +26,7 @@ before(async () => {
   for (const d of [cwdA, cwdB]) fs.mkdirSync(path.join(d, '.git'), { recursive: true });
   fs.mkdirSync(process.env.OUROBOROS_HOME, { recursive: true });
   fs.writeFileSync(path.join(process.env.OUROBOROS_HOME, 'config.json'), JSON.stringify({
-    limits: { learnedSkills: 4, consolidateAt: 0.8 },
+    limits: { learnedSkills: 2, consolidateAt: 0.8 }, // the limit was dropped in v0.34: ignored
     archiveAfterDaysUnused: 60,
     excludeProjects: ['**/secret-*'],
   }));
@@ -55,7 +55,7 @@ test('autonomy: hybrid queues skills and tentative items; manual always writes; 
   assert.equal(queued.length, 2);
   const approved = curator.decideQueued(db, queued[1].id, true);
   assert.equal(approved.status, 'created', approved.reason);
-  const skillDir = path.join(tmp, 'claude', 'skills', 'learned-bisect-flaky-tests');
+  const skillDir = path.join(tmp, 'claude', 'skills', 'bisect-flaky-tests');
   assert.ok(fs.existsSync(path.join(skillDir, 'SKILL.md')));
   // Archiving a skill removes its folder; undo brings it back.
   assert.equal(curator.forget(db, { match: approved.id }).status, 'archived');
@@ -105,7 +105,7 @@ test('maintenance archives unused learnings', async () => {
 
 });
 
-test('learned skills past the budget are trimmed, weakest first', async () => {
+test('the number of learned skills has no limit: none is refused or archived for it', async () => {
   const { consolidate } = await import('../scripts/maintenance.mjs');
   const { loadSettings } = await import('../scripts/settings.mjs');
   const { options } = await import('../scripts/config.mjs');
@@ -116,8 +116,8 @@ test('learned skills past the budget are trimmed, weakest first', async () => {
   const n = () => db.prepare("SELECT COUNT(*) n FROM learnings WHERE kind = 'skill' AND status = 'active' AND origin_session IS NOT 'native'").get().n;
   assert.equal(n(), 4);
   const report = await consolidate(db, loadSettings(), options());
-  assert.ok(report.archived.includes('Deploy api zip'));
-  assert.ok(n() <= 2);
+  assert.deepEqual(report.archived, []);
+  assert.equal(n(), 4);
 });
 
 test('excluded projects are ignored by every hook', () => {

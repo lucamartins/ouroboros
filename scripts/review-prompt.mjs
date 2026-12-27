@@ -56,8 +56,8 @@ Where each lesson goes. Prefer the earliest that fits, and do pick one when a si
 1. A SKILL THAT WAS LOADED in this conversation and covers the territory. It was in play, so it is the right one to improve, whoever wrote it.
 2. Another existing skill, rule file or CLAUDE.md that owns the topic (Glob and Grep to find it).
 3. A support file of such a skill: references/, templates/ or scripts/.
-4. A new skill, when no existing one covers the class of task. Its name says the class ("staging-deploy"), never the incident, a ticket or a feature codename. Its description says when to load it.
-5. Memory, for facts no task owns:
+4. A new skill, when no existing one covers the topic. Its name says the class of task ("staging-deploy"), never the incident, a ticket or a feature codename. Its description says when to load it. When project memories already hold facts of that topic, write them into the skill and list their files in "absorbs": they are archived with it.
+5. A rule, a memory or the global CLAUDE.md, for what no topic owns. The whole order, for new items:
 ${destinationsText().replace(/^/gm, '   ')}
    Project memories live in ${memoryDir || 'the auto-memory directory'}.
 A lesson lives in exactly ONE place: when two skills touch it, the owner has the rule and the other at most a pointer.
@@ -82,9 +82,10 @@ Finish with one JSON block and nothing after it:
   "items": [
     { "op": "patch", "target": "<absolute path>", "old": "<exact text>", "new": "<replacement>", "title": "<what was learned, one line>", "why": "<what happened here that taught it>", "quote": "<words the user typed, verbatim, that are behind it; empty when it came from an outcome or a file>", "confidence": 0.8 },
     { "op": "write_file", "skill": "<absolute path of the skill's folder>", "file": "references/<topic>.md", "content": "<the whole file>", "title": "…", "why": "…", "quote": "…", "confidence": 0.8 },
-    { "op": "create", "kind": "skill", "scope": "global|project", "name": "<kebab-case class of task>", "title": "…", "description": "<when to use it, at most 250 characters>", "body": "<steps and pitfalls>", "why": "…", "quote": "…", "confidence": 0.7 },
+    { "op": "create", "kind": "skill", "scope": "global|project", "name": "<kebab-case class of task>", "title": "…", "description": "<when to use it, at most 250 characters>", "body": "<steps and pitfalls>", "absorbs": ["<path of a project memory the body now covers>"], "why": "…", "quote": "…", "confidence": 0.7 },
+    { "op": "create", "kind": "skill", "scope": "global", "name": "<topic>", "title": "…", "description": "<when to use it>", "text": "<one preference or fact, one sentence>", "why": "…", "quote": "…", "confidence": 0.7 },
     { "op": "create", "kind": "memory", "memory_type": "feedback|project|reference", "title": "…", "description": "<one line>", "body": "<fact, **Why:**, **How to apply:**>", "why": "…", "quote": "…", "confidence": 0.7 },
-    { "op": "create", "kind": "preference", "topic": "<one or two words>", "text": "<one sentence>", "why": "…", "quote": "…", "confidence": 0.7 }
+    { "op": "create", "kind": "rule", "topic": "<one or two words>", "paths": ["<glob>"], "text": "<one sentence>", "why": "…", "quote": "…", "confidence": 0.7 }
   ],
   "repeated": [ { "file": "<absolute path that already says it>", "quote": "<the user's words>", "loaded": true } ]
 }

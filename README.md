@@ -70,11 +70,10 @@ Everything else is automatic: capture hooks record turns, tool calls, error → 
 | Learning | Destination |
 |---|---|
 | Something a skill, rule file or CLAUDE.md already covers | an addition to that file. When you wrote the file (a CLAUDE.md, a rule file, one of your skills) the change waits for your approval, and is active meanwhile as a project memory; a file Ouroboros created takes additions directly. Corrections wait too. With `autonomy: full` both are written right away |
-| A preference valid everywhere that matters for one topic (commits, code review, a tool) | `~/.claude/skills/learned-prefs-<topic>/`, a personal skill loaded when the topic comes up |
-| A preference valid everywhere that matters for certain files (a language, a file type) | `~/.claude/rules/learned-<topic>.md`, a rule loaded with those files |
+| Procedures, and facts or preferences about one topic (commits, code review, a tool) | a skill named after the topic: `~/.claude/skills/<topic>/` when it holds everywhere, the project's skills otherwise (routed by `~/.ouroboros/config.json`). When a project already has memories on that topic, the new skill takes them in |
+| A rule valid everywhere that matters only for certain files (a language, a file type) | `~/.claude/rules/<topic>.md`, loaded with those files |
 | Who you are and how you work, relevant in every session (language, OS, shell) | an addition to your global `~/.claude/CLAUDE.md`, under the section it belongs to, after your approval (if you have no global `CLAUDE.md`, approving creates it; proposing does not) |
-| Project facts and conventions | the project's auto-memory directory + `MEMORY.md` |
-| Reusable procedures | `~/.claude/skills/learned-*`, or project skills routed by `~/.ouroboros/config.json` |
+| A project fact or convention with no topic of its own yet | the project's auto-memory directory + `MEMORY.md` |
 
 `~/.ouroboros/config.json` holds budgets and routing, e.g. send skills about `**/my-app-*` repos to a skills repo and link them into `~/.claude/skills`:
 
@@ -92,7 +91,9 @@ Everything else is automatic: capture hooks record turns, tool calls, error → 
 - **Promotion:** a working rule saved in one project that shows up in another becomes a proposed addition to your global CLAUDE.md.
 - **Reviews as often as Hermes Agent** (`fork_review`, off by default because of its cost): at the end of a turn, after 15 steps or 10 of your turns, a read-only copy of the session with the whole conversation in its context looks for what to learn. It corrects and extends the skills that were in use, writes support files for them (`references/`, `templates/`, `scripts/`) and tells you in the session: `📝 updated deploy: …`.
 - **Past conversations are searchable:** when you refer to earlier work, Claude searches what was said in your other sessions (`/ouroboros:search <words>`) instead of asking you again. Local full text search, no model call.
-- **Daily maintenance:** archives Ouroboros memories and skills unused for 60 days (unless confident), trims memory indexes and learned skills over budget, and tries again what could not be evaluated. You see what it did at the next session start.
+- **Daily maintenance:** archives Ouroboros memories and skills unused for 60 days (unless confident), trims memory indexes over budget, looks at one skill too large to be read whole each time, and tries again what could not be evaluated. You see what it did at the next session start.
+- **Large skills are split, with your approval:** a skill is read whole each time it opens. For one over 15,000 characters, a review names the sections most sessions do not need; approving moves them word for word to `references/`, with a line that says when to read each. Skills installed from elsewhere, with a version of their own, are left alone.
+- **No limit on how many skills it learns.** What counts is the listing of skills every session loads: System shows its size against what Claude Code gives it, and which plugins fill it.
 - **If you delete what it learned:** delete a learned memory or skill by hand (or let Claude Code tidy its own memory) and Ouroboros follows: the learning is marked as removed (*File gone* in the dashboard), leaves every count and budget, its leftover line in `MEMORY.md` is removed, and the same thing is not saved again unless you ask for it or something new comes up. Put the file back and it is active again. A project skill that is only missing because you are on another branch comes back with it, and is never treated as thrown out.
 - **Archive, never delete:** archived items move to `~/.ouroboros/archive/`; every change is undoable (`/ouroboros:undo` or the dashboard). If you edited the file since, undo reverts only the lines that change wrote and keeps your edits. Undoing an approved line brings back only the stand-in memories that approval retired.
 

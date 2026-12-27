@@ -87,10 +87,10 @@ test('secrets are rejected', () => {
   assert.match(r.reason, /secret/);
 });
 
-test('skills: global ones get the learned- prefix; project ones follow routing and links', () => {
+test('skills: global ones are named after their topic; project ones follow routing and links', () => {
   const [g] = apply([{ kind: 'skill', scope: 'global', name: 'zip deploy', title: 'Zip deploy', description: 'Build a Linux zip on Windows. Use when packaging a deploy.', body: '## Steps\n1. python' }]);
   assert.equal(g.status, 'created', g.reason);
-  assert.equal(g.path, path.join(tmp, 'claude', 'skills', 'learned-zip-deploy', 'SKILL.md'));
+  assert.equal(g.path, path.join(tmp, 'claude', 'skills', 'zip-deploy', 'SKILL.md'));
 
   const routedCwd = path.join(tmp, 'work', 'routed-api');
   fs.mkdirSync(routedCwd, { recursive: true });

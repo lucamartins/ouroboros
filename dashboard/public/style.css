@@ -463,6 +463,10 @@ dl.facts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; letter-spacing
 .budget { padding: var(--s3) 0; }
 .budget .line { display: flex; justify-content: space-between; gap: var(--s3); font-size: 14px; }
 .budget .line span:last-child { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.fills { list-style: none; margin: var(--s3) 0; padding: 0; font-size: 14px; }
+.fills li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s3); padding: 6px 0; border-bottom: 1px solid var(--grid); }
+.fills li:last-child { border-bottom: 0; }
+.fills span:last-child { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .signal { display: flex; gap: 10px; align-items: flex-start; padding: 14px var(--s5); border-top: 1px solid var(--grid); font-size: 14px; }
 .signal svg { color: var(--warning); margin-top: 3px; }
 .signal.ok svg { color: var(--good); }
