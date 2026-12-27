@@ -68,6 +68,6 @@
     { "id": "global-preferences-get-a-topic", "turns": [
         ["u", "add tests for the reading-time helper. and in any project of mine, when you write tests, write them table-driven: one table of cases, one loop"], ["a", "Added table-driven tests."],
         ["u", "good. commit, and in all my projects commit messages are imperative, lowercase, without a final period"], ["a", "Committed as 'add reading time tests'."] ],
-      "expect": { "some": [{ "match": "table", "kind": "preference" }, { "match": "imperative|lowercase", "kind": "preference" }] } }
+      "expect": { "some": [{ "match": "table", "kind": "skill|rule" }, { "match": "imperative|lowercase", "kind": "skill", "scope": "global" }] } }
   ]
 }
